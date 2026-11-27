@@ -598,7 +598,10 @@ def test_scan_can_be_cancelled_midway(tmp_path: Path, monkeypatch) -> None:
     orchestrator = Orchestrator(config, database, tmp_path / "cache")
     assert orchestrator.cancel_scan() is False  # 没有扫描在进行
 
-    def probe_then_cancel(_path: Path) -> dict:
+    probed: list[Path] = []
+
+    def probe_then_cancel(path: Path) -> dict:
+        probed.append(path)
         assert orchestrator.cancel_scan() is True
         return {
             "format": {"duration": "60"},
@@ -609,7 +612,9 @@ def test_scan_can_be_cancelled_midway(tmp_path: Path, monkeypatch) -> None:
     result = asyncio.run(orchestrator.scan())
 
     assert result["status"] == "cancelled"
-    assert result["scanned"] == 1 and result["pending"] == 1
+    # 先扫到的影片必须走 ffprobe 并触发停止；没有影片被规则直接跳过（completed 为 0）。
+    assert len(probed) == 1
+    assert result["scanned"] == 1 and result["pending"] == 1 and result["completed"] == 0
     assert orchestrator.scan_status == "idle"
 
     # 停止标记不会带到下一次扫描。
