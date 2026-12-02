@@ -1129,3 +1129,183 @@ def test_launch_reports_host_key_change(tmp_path: Path) -> None:
     assert db.get_cloud_launch(launch_id)["host_key_changed"] is True
     db.update_cloud_launch(launch_id, message="其他错误")
     assert db.get_cloud_launch(launch_id)["host_key_changed"] is False
+
+
+def test_running_instance_deploy_stop_and_restart_api(client: TestClient, monkeypatch) -> None:
+    from video_turbo.orchestrator import cloud_deploy
+    from video_turbo.orchestrator.cloud_tunnel import WORKER_SERVER_URL
+
+    db: Database = app.state.database
+    db.set_cloud_profile("fakelaunch", {"type": "fakelaunch"})
+    db.set_cloud_credentials("fakelaunch", {"api_key": "k"})
+    FakeLaunchProvider.instances = [_instance("i-run", "running"), _instance("i-off", "stopped")]
+
+    # 运行中的云主机可直接安装/启动服务；已关机或未选服务会被拒绝。
+    started: list[str] = []
+    monkeypatch.setattr(app.state.cloud_launcher, "start", started.append)
+    assert (
+        client.post(
+            "/api/cloud/instances/fakelaunch/i-off/deploy", json={"services": ["asr"]}
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            "/api/cloud/instances/fakelaunch/i-run/deploy", json={"services": []}
+        ).status_code
+        == 422
+    )
+    created = client.post(
+        "/api/cloud/instances/fakelaunch/i-run/deploy",
+        json={"services": ["restore", "asr"], "shutdown_mode": "off"},
+    )
+    assert created.status_code == 200
+    launch = created.json()
+    assert launch["state"] == "deploying" and launch["instance_id"] == "i-run"
+    assert launch["services"] == ["asr", "restore"] and launch["shutdown_mode"] == "off"
+    assert started == [launch["id"]]
+    # 安装进行中不允许重复发起安装、停止或重启服务。
+    assert (
+        client.post(
+            "/api/cloud/instances/fakelaunch/i-run/deploy", json={"services": ["asr"]}
+        ).status_code
+        == 409
+    )
+    assert client.post("/api/cloud/instances/fakelaunch/i-run/services/stop").status_code == 409
+    assert client.post("/api/cloud/instances/fakelaunch/i-run/services/restart").status_code == 409
+
+    db.update_cloud_launch(launch["id"], state="running")
+
+    # 停止服务：通过 SSH 执行停止并记录首次连接的主机密钥，不关机。
+    stopped_calls: list[SshInfo] = []
+
+    async def fake_stop(ssh: SshInfo, *, timeout: float = 90) -> str:
+        ssh.host_key = "ssh-ed25519 AAAA-host"
+        stopped_calls.append(ssh)
+        return "stopped"
+
+    monkeypatch.setattr(cloud_deploy, "stop_worker_services", fake_stop)
+    stop_resp = client.post("/api/cloud/instances/fakelaunch/i-run/services/stop")
+    assert stop_resp.status_code == 200 and stop_resp.json()["ok"] is True
+    assert len(stopped_calls) == 1
+    assert db.cloud_host_key("fakelaunch", "i-run") == "ssh-ed25519 AAAA-host"
+
+    # 重启服务：识别 GPU 绑定机器 → 建立 SSH 反向隧道 → 同步 server_url/worker_token 并重启服务。
+    events: list[str] = []
+    restarted: list[dict] = []
+
+    async def fake_identify(ssh: SshInfo, log=lambda _: None, *, timeout: float = 0) -> str:
+        events.append("identify")
+        assert ssh.host_key == "ssh-ed25519 AAAA-host"
+        return FAKE_MACHINE
+
+    async def fake_ensure(provider_id: str, instance_id: str, timeout: float = 90) -> None:
+        events.append(f"tunnel:{provider_id}:{instance_id}")
+        assert db.get_cloud_binding(FAKE_MACHINE)["instance_id"] == instance_id
+
+    async def fake_restart(
+        ssh: SshInfo, *, settings: dict[str, str], profile: str | None = None, services=(), timeout: float = 90
+    ) -> str:
+        events.append("restart")
+        restarted.append({"settings": settings, "profile": profile, "services": list(services)})
+        return "started"
+
+    monkeypatch.setattr(cloud_deploy, "query_machine_id", fake_identify)
+    monkeypatch.setattr(app.state.cloud_tunnels, "ensure", fake_ensure)
+    monkeypatch.setattr(cloud_deploy, "restart_worker_services", fake_restart)
+
+    restart_resp = client.post("/api/cloud/instances/fakelaunch/i-run/services/restart")
+    assert restart_resp.status_code == 200 and restart_resp.json()["ok"] is True
+    assert events == ["identify", "tunnel:fakelaunch:i-run", "restart"]
+    assert restarted == [
+        {
+            "settings": {"server_url": WORKER_SERVER_URL, "worker_token": app.state.worker_token},
+            "profile": "5090",
+            "services": ["asr", "restore"],
+        }
+    ]
+
+
+def test_stop_and_restart_service_scripts(tmp_path: Path) -> None:
+    import subprocess
+
+    from video_turbo.orchestrator.cloud_deploy import (
+        NOT_INSTALLED_EXIT,
+        REMOTE_SETTINGS,
+        restart_services_script,
+        stop_services_script,
+    )
+
+    home = tmp_path / "home"
+    home.mkdir()
+    # 未安装程序时返回 NOT_INSTALLED_EXIT。
+    res = subprocess.run(
+        ["bash", "-s"], input=stop_services_script(home=str(home)), text=True, capture_output=True, check=False
+    )
+    assert res.returncode == NOT_INSTALLED_EXIT
+
+    root = home / "video-turbo"
+    (root / "deploy/worker/linux").mkdir(parents=True)
+    (root / "tools").mkdir(parents=True)
+    (root / "config").mkdir(parents=True)
+    (root / ".venv/bin").mkdir(parents=True)
+    (root / ".venv-whisperjav/bin").mkdir(parents=True)
+    (root / "work").mkdir(parents=True)
+
+    calls_file = tmp_path / "calls.log"
+    worker_sh = root / "deploy/worker/linux/worker.sh"
+    worker_sh.write_text(f'#!/usr/bin/env bash\necho "$*" >> "{calls_file}"\n', encoding="utf-8")
+    worker_sh.chmod(0o755)
+    (root / "tools/configure_worker.py").write_text(
+        (PROJECT / "tools/configure_worker.py").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    (root / "config/worker.example.yaml").write_text(
+        (PROJECT / "config/worker.example.yaml").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    (root / "config/worker.yaml").write_text(
+        'server_url: "http://old:8766"\nworker_token: "old"\nasr:\n  download_root: /data/models\n',
+        encoding="utf-8",
+    )
+    # 尚未安装虚拟环境时 restart 返回 NOT_INSTALLED_EXIT。
+    settings_path = home / REMOTE_SETTINGS
+    settings_path.write_text(json.dumps({"server_url": "http://127.0.0.1:8766", "worker_token": "tok"}))
+    res = subprocess.run(
+        ["bash", "-s"],
+        input=restart_services_script(profile="4090", services=["asr"], home=str(home)),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert res.returncode == NOT_INSTALLED_EXIT
+    assert not settings_path.exists()
+
+    # 模拟已安装字幕识别服务：同步配置（保留原模型目录）并重启。
+    for exe in (root / ".venv/bin/python", root / ".venv-whisperjav/bin/python"):
+        exe.write_text("#!/bin/sh\nexit 0\n")
+        exe.chmod(0o755)
+    settings_path.write_text(json.dumps({"server_url": "http://127.0.0.1:8766", "worker_token": "new-tok"}))
+    res = subprocess.run(
+        ["bash", "-s"],
+        input=restart_services_script(profile="4090", services=["asr"], home=str(home)),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    assert not settings_path.exists()
+    loaded = yaml.safe_load((root / "config/worker.yaml").read_text(encoding="utf-8"))
+    assert loaded["server_url"] == "http://127.0.0.1:8766"
+    assert loaded["worker_token"] == "new-tok"
+    assert loaded["asr"]["download_root"] == "/data/models"
+    assert calls_file.read_text(encoding="utf-8").splitlines() == [
+        "stop all --force --yes",
+        "start asr --profile 4090 --skip-self-test --yes",
+    ]
+
+    # 停止服务脚本调用 worker.sh stop all --force --yes。
+    calls_file.write_text("", encoding="utf-8")
+    res = subprocess.run(
+        ["bash", "-s"], input=stop_services_script(home=str(home)), text=True, capture_output=True, check=False
+    )
+    assert res.returncode == 0, res.stderr
+    assert calls_file.read_text(encoding="utf-8").splitlines() == ["stop all --force --yes"]

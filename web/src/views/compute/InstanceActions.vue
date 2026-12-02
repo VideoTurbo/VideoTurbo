@@ -9,8 +9,8 @@ import MoreMenu from '@/components/MoreMenu.vue'
 import { instanceActionLabel, type InstanceAction, type InstanceCard } from '@/lib/cloud'
 import { confirm, toast } from '@/lib/feedback'
 import { refreshInstances } from '@/stores/cloud'
-import { refreshStatus } from '@/stores/status'
-import { launchLogId, openLaunch } from './dialogs'
+import { cloud, refreshStatus } from '@/stores/status'
+import { deployTarget, launchLogId, openLaunch } from './dialogs'
 import { t } from '@/i18n'
 
 const props = defineProps<{ card: InstanceCard }>()
@@ -75,11 +75,51 @@ async function forget(): Promise<void> {
   }
 }
 
+function openDeploy(): void {
+  const instance = props.card.instance!
+  const binding = instance.machine ? cloud.value?.bindings?.[instance.machine] : undefined
+  const prev = props.card.launch?.services
+  const defaultServices = prev?.length ? (props.card.launch?.asr_only ? ['asr'] : [...prev]) : ['asr']
+  deployTarget.value = {
+    provider: props.card.provider,
+    instance,
+    title: props.card.title,
+    canShutdown: props.card.canShutdown,
+    defaultServices,
+    defaultShutdownMode: binding?.shutdown_mode || 'always',
+  }
+}
+
+async function stopServices(): Promise<void> {
+  if (await confirm(t('compute.instance.stopServicesConfirm', { title: props.card.title }),
+    { title: t('compute.instance.stopServicesTitle'), confirmLabel: t('compute.instance.stopServicesButton'), danger: true })) {
+    await run(
+      () => api.cloudInstanceServiceAction(props.card.provider, props.card.instance!.id, 'stop'),
+      t('compute.instance.stopServicesDone'),
+      t('compute.instance.stopServicesFailed'),
+    )
+  }
+}
+
+async function restartServices(): Promise<void> {
+  if (await confirm(t('compute.instance.restartServicesConfirm', { title: props.card.title }),
+    { title: t('compute.instance.restartServicesTitle'), confirmLabel: t('compute.instance.restartServicesButton') })) {
+    await run(
+      () => api.cloudInstanceServiceAction(props.card.provider, props.card.instance!.id, 'restart'),
+      t('compute.instance.restartServicesDone'),
+      t('compute.instance.restartServicesFailed'),
+    )
+  }
+}
+
 const handlers: Record<InstanceAction, () => unknown> = {
   stop,
   continueAsr: () => run(() => api.continueLaunchAsr(props.card.launch!.id), t('compute.instance.continueAsr'), t('compute.instance.continueFailed')),
   redeploy: () => redeploy(),
   trustHostKey: () => redeploy(true),
+  deploy: openDeploy,
+  restartServices,
+  stopServices,
   log: () => { launchLogId.value = props.card.launch!.id },
   shutdown,
   start: () => openLaunch({ provider: props.card.provider, instance: props.card.instance! }),
@@ -89,15 +129,17 @@ const handlers: Record<InstanceAction, () => unknown> = {
 }
 
 const icons: Record<InstanceAction, IconName> = {
-  stop: 'pause', continueAsr: 'play', redeploy: 'rotate', trustHostKey: 'rotate', log: 'list',
-  shutdown: 'pause', start: 'play', destroy: 'trash', forget: 'x', clear: 'x',
+  stop: 'pause', continueAsr: 'play', redeploy: 'rotate', trustHostKey: 'rotate',
+  deploy: 'play', restartServices: 'rotate', stopServices: 'pause',
+  log: 'list', shutdown: 'pause', start: 'play', destroy: 'trash', forget: 'x', clear: 'x',
 }
-const danger = new Set<InstanceAction>(['stop', 'trustHostKey', 'shutdown', 'destroy'])
-/** 主按钮的样式：危险操作用红色，开机用绿色，补救部署用主色。 */
+const danger = new Set<InstanceAction>(['stop', 'trustHostKey', 'stopServices', 'shutdown', 'destroy'])
+/** 主按钮的样式：危险操作用红色，开机用绿色，启动服务用主色柔和底色，补救部署用主色。 */
 const primaryStyle = computed(() => {
   const action = props.card.primary
   if (!action) return {}
   if (action === 'start') return { type: 'success' as const, secondary: true }
+  if (action === 'deploy') return { type: 'primary' as const, secondary: true }
   if (action === 'continueAsr') return { type: 'primary' as const }
   return danger.has(action) ? { type: 'error' as const, secondary: true } : {}
 })

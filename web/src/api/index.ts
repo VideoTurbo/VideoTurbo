@@ -97,6 +97,11 @@ export const api = {
   cloudInstances: () => get<CloudInstanceGroup[]>('/api/cloud/instances'),
   cloudInstanceAction: (provider: string, id: string, action: 'shutdown' | 'destroy' | 'forget') =>
     post<unknown>(`/api/cloud/instances/${seg(provider)}/${seg(id)}/${action}`),
+  deployCloudInstance: (
+    provider: string, id: string, body: { services: string[]; shutdown_mode: ShutdownMode; forget_host_key?: boolean },
+  ) => post<Launch>(`/api/cloud/instances/${seg(provider)}/${seg(id)}/deploy`, body),
+  cloudInstanceServiceAction: (provider: string, id: string, action: 'stop' | 'restart') =>
+    post<{ ok: boolean; message?: string }>(`/api/cloud/instances/${seg(provider)}/${seg(id)}/services/${action}`),
   bindCloud: (machine: string, body: { provider: string; instance_id: string; shutdown_mode: ShutdownMode }) =>
     put<unknown>(`/api/cloud/bindings/${seg(machine)}`, body),
   unbindCloud: (machine: string) => del<unknown>(`/api/cloud/bindings/${seg(machine)}`),
@@ -164,4 +169,6 @@ export const api = {
   notices: (limit = 100) => get<NoticeSummary & { items: Notice[] }>(`/api/notices?limit=${limit}`),
   noticesAfter: (afterId: number) => get<{ items: Notice[] }>(`/api/notices?after_id=${afterId}`),
   markNoticesRead: () => post<NoticeSummary>('/api/notices/read'),
+  deleteNotice: (id: number) => del<NoticeSummary & { deleted: boolean }>(`/api/notices/${id}`),
+  clearNotices: () => del<NoticeSummary & { deleted: number }>('/api/notices'),
 }

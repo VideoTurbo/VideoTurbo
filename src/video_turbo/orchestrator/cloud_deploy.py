@@ -42,6 +42,7 @@ REMOTE_BUNDLE = ".video-turbo-bundle.tar.gz"
 REMOTE_SETTINGS = ".video-turbo-deploy.json"
 SSH_READY_TIMEOUT_SECONDS = 300
 DEPLOY_TIMEOUT_SECONDS = 4 * 3600
+SERVICE_COMMAND_TIMEOUT_SECONDS = 90
 _PROFILE = re.compile(r"(3090|4090|5090)")
 
 
@@ -54,6 +55,7 @@ class NvencPrecheckError(DeployError):
 
 
 NVENC_PRECHECK_EXIT = 6
+NOT_INSTALLED_EXIT = 10
 
 
 def gpu_profile(gpu_name: str) -> str | None:
@@ -324,9 +326,14 @@ class DeployOutput:
         self._line(partial)
 
 
-async def _connect(ssh: SshInfo, log: Callable[[str], None]) -> asyncssh.SSHClientConnection:
+async def _connect(
+    ssh: SshInfo,
+    log: Callable[[str], None] = lambda _line: None,
+    *,
+    timeout: float = SSH_READY_TIMEOUT_SECONDS,
+) -> asyncssh.SSHClientConnection:
     """首次连接记录主机密钥（写入 ssh.host_key），之后只接受同一把密钥，防止连接被中间人冒充。"""
-    deadline = time.monotonic() + SSH_READY_TIMEOUT_SECONDS
+    deadline = time.monotonic() + timeout
     trusted = None
     if ssh.host_key:
         try:
@@ -364,9 +371,14 @@ async def _connect(ssh: SshInfo, log: Callable[[str], None]) -> asyncssh.SSHClie
             await asyncio.sleep(10)
 
 
-async def query_machine_id(ssh: SshInfo, log: Callable[[str], None]) -> str:
+async def query_machine_id(
+    ssh: SshInfo,
+    log: Callable[[str], None] = lambda _line: None,
+    *,
+    timeout: float = SSH_READY_TIMEOUT_SECONDS,
+) -> str:
     """通过 SSH 读取实例 GPU 的 UUID，得到与 Worker 自己生成的完全相同的机器标识。"""
-    connection = await _connect(ssh, log)
+    connection = await _connect(ssh, log, timeout=timeout)
     async with connection:
         result = await connection.run(shlex.join(nvidia_uuid_command(0)), check=False)
     output = str(result.stdout or "").strip().splitlines()
@@ -438,3 +450,158 @@ async def deploy_worker(
             if process.exit_status == NVENC_PRECHECK_EXIT:
                 raise NvencPrecheckError(msg("cloud.deploy.nvencFailed", detail=detail))
             raise DeployError(msg("cloud.deploy.scriptFailed", exit_status=process.exit_status, detail=detail))
+
+
+def stop_services_script(*, home: str | None = None) -> str:
+    """生成停止云主机上所有 Worker 服务的脚本（不关闭云主机）。"""
+    q = shlex.quote
+    return f"""set -euo pipefail
+HOME_DIR={q(home) if home else '"${HOME}"'}
+ROOT="${{HOME_DIR}}/{REMOTE_ROOT}"
+WORKER_SH="deploy/worker/linux/worker.sh"
+if [ ! -f "${{ROOT}}/${{WORKER_SH}}" ]; then
+    exit {NOT_INSTALLED_EXIT}
+fi
+cd "${{ROOT}}"
+VIDEO_TURBO_STOP_TIMEOUT=15 VIDEO_TURBO_NONINTERACTIVE=1 bash "${{WORKER_SH}}" stop all --force --yes </dev/null
+"""
+
+
+def restart_services_script(
+    *,
+    profile: str | None = None,
+    services: Sequence[str] = (),
+    home: str | None = None,
+) -> str:
+    """生成重启云主机上已安装 Worker 服务的脚本：同步 server_url/worker_token 并重启服务。"""
+    chosen = [service for service in SERVICE_LABELS if service in set(services)]
+    q = shlex.quote
+    return f"""set -euo pipefail
+HOME_DIR={q(home) if home else '"${HOME}"'}
+ROOT="${{HOME_DIR}}/{REMOTE_ROOT}"
+SETTINGS="${{HOME_DIR}}/{REMOTE_SETTINGS}"
+WORKER_SH="deploy/worker/linux/worker.sh"
+PROFILE={q(profile or "")}
+PREFERRED={q(" ".join(chosen))}
+trap 'rm -f "${{SETTINGS}}"' EXIT
+if [ ! -f "${{ROOT}}/${{WORKER_SH}}" ]; then
+    exit {NOT_INSTALLED_EXIT}
+fi
+cd "${{ROOT}}"
+HAS_ASR=0
+HAS_RESTORE=0
+if [ -x .venv/bin/python ] && {{ [ -f .venv/video-turbo-asr.state ] || [ -x .venv-whisperjav/bin/python ]; }}; then
+    HAS_ASR=1
+fi
+if [ -x .venv/bin/python ] && [ -x jasna/current/jasna ] && [ -f config/worker.yaml ]; then
+    if .venv/bin/python -c 'import sys, yaml; d = yaml.safe_load(open(sys.argv[1], encoding="utf-8")) or {{}}; sys.exit(0 if isinstance(d.get("jasna"), dict) and d["jasna"].get("enabled") is True else 1)' config/worker.yaml 2>/dev/null; then
+        HAS_RESTORE=1
+    fi
+fi
+if [ "${{HAS_ASR}}" = 0 ] && [ "${{HAS_RESTORE}}" = 0 ]; then
+    exit {NOT_INSTALLED_EXIT}
+fi
+RUN_ASR=0
+RUN_RESTORE=0
+for pidfile in work/worker.*.pid; do
+    [ -f "${{pidfile}}" ] || continue
+    pid="$(tr -d '[:space:]' < "${{pidfile}}")"
+    case "${{pid}}" in ''|*[!0-9]*|0|1) continue ;; esac
+    kill -0 "${{pid}}" 2>/dev/null || continue
+    case "$(basename "${{pidfile}}" .pid)" in
+        *-dc) RUN_RESTORE=1 ;;
+        *) RUN_ASR=1 ;;
+    esac
+done
+TARGET=""
+if [ "${{RUN_ASR}}" = 1 ] && [ "${{RUN_RESTORE}}" = 1 ]; then
+    TARGET="all"
+elif [ "${{RUN_ASR}}" = 1 ]; then
+    TARGET="asr"
+elif [ "${{RUN_RESTORE}}" = 1 ]; then
+    TARGET="restore"
+else
+    WANT_ASR=0
+    WANT_RESTORE=0
+    for svc in ${{PREFERRED}}; do
+        [ "${{svc}}" = asr ] && [ "${{HAS_ASR}}" = 1 ] && WANT_ASR=1
+        [ "${{svc}}" = restore ] && [ "${{HAS_RESTORE}}" = 1 ] && WANT_RESTORE=1
+    done
+    if [ "${{WANT_ASR}}" = 1 ] && [ "${{WANT_RESTORE}}" = 1 ]; then
+        TARGET="all"
+    elif [ "${{WANT_ASR}}" = 1 ]; then
+        TARGET="asr"
+    elif [ "${{WANT_RESTORE}}" = 1 ]; then
+        TARGET="restore"
+    fi
+fi
+python3 tools/configure_worker.py --config config/worker.yaml \\
+    --template "config/worker.example.yaml" \\
+    --default-download-root "${{HOME_DIR}}/models" \\
+    --apply-json "${{SETTINGS}}"
+rm -f "${{SETTINGS}}"
+VIDEO_TURBO_STOP_TIMEOUT=15 VIDEO_TURBO_NONINTERACTIVE=1 bash "${{WORKER_SH}}" stop all --force --yes </dev/null || true
+START_ARGS=(start)
+[ -n "${{TARGET}}" ] && START_ARGS+=("${{TARGET}}")
+[ -n "${{PROFILE}}" ] && START_ARGS+=(--profile "${{PROFILE}}")
+START_ARGS+=(--skip-self-test --yes)
+VIDEO_TURBO_NONINTERACTIVE=1 bash "${{WORKER_SH}}" "${{START_ARGS[@]}}" </dev/null
+"""
+
+
+async def _run_service_script(
+    connection: asyncssh.SSHClientConnection,
+    script: str,
+    *,
+    timeout: float = SERVICE_COMMAND_TIMEOUT_SECONDS,
+) -> str:
+    try:
+        async with asyncio.timeout(timeout):
+            result = await connection.run(
+                "bash -s",
+                input=script,
+                stderr=asyncssh.STDOUT,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+    except TimeoutError as exc:
+        raise DeployError(msg("cloud.deploy.serviceTimeout")) from exc
+    output = str(result.stdout or "").strip()
+    if result.exit_status == NOT_INSTALLED_EXIT:
+        raise DeployError(msg("cloud.deploy.notInstalled"))
+    if result.exit_status != 0:
+        last = output.splitlines()[-1] if output else msg("cloud.deploy.noOutput")
+        raise DeployError(
+            msg("cloud.deploy.serviceFailed", exit_status=result.exit_status, output=last)
+        )
+    return output
+
+
+async def stop_worker_services(
+    ssh: SshInfo, *, timeout: float = SERVICE_COMMAND_TIMEOUT_SECONDS
+) -> str:
+    connection = await _connect(ssh, timeout=0)
+    async with connection:
+        return await _run_service_script(connection, stop_services_script(), timeout=timeout)
+
+
+async def restart_worker_services(
+    ssh: SshInfo,
+    *,
+    settings: dict[str, str],
+    profile: str | None = None,
+    services: Sequence[str] = (),
+    timeout: float = SERVICE_COMMAND_TIMEOUT_SECONDS,
+) -> str:
+    connection = await _connect(ssh, timeout=0)
+    async with connection:
+        async with connection.start_sftp_client() as sftp:
+            async with sftp.open(REMOTE_SETTINGS, "w") as handle:
+                await handle.write(json.dumps(settings, ensure_ascii=False))
+            await sftp.chmod(REMOTE_SETTINGS, 0o600)
+        return await _run_service_script(
+            connection,
+            restart_services_script(profile=profile, services=services),
+            timeout=timeout,
+        )

@@ -80,13 +80,14 @@ const emptyText = computed(() => (keyword.value.trim() || library.value ? t('com
 // ---- 行内操作 ----
 const detailId = ref<string | null>(null)
 
-/** 下载由链接完成（后端返回附件），其余操作调用接口。 */
-const primaryActions: Record<NonNullable<ReturnType<typeof primaryJobAction>>, { label: string; icon: IconName; run?: (job: Job) => unknown }> = {
-  start: { label: t('subtitle.action.generate'), icon: 'captions', run: (job) => startJob(job.id) },
-  resume: { label: t('subtitle.action.resume'), icon: 'play', run: (job) => resumeJob(job.id) },
-  retry: { label: t('subtitle.action.retry'), icon: 'rotate', run: (job) => reprocessJob(job.id, 'continue') },
+/** 下载由链接完成（后端返回附件），其余操作调用接口；不同动作使用柔和色系区分。 */
+type ActionButtonType = 'primary' | 'success' | 'info' | 'warning'
+const primaryActions: Record<NonNullable<ReturnType<typeof primaryJobAction>>, { label: string; icon: IconName; type?: ActionButtonType; secondary?: boolean; run?: (job: Job) => unknown }> = {
+  start: { label: t('subtitle.action.generate'), icon: 'captions', type: 'primary', secondary: true, run: (job) => startJob(job.id) },
+  resume: { label: t('subtitle.action.resume'), icon: 'play', type: 'info', secondary: true, run: (job) => resumeJob(job.id) },
+  retry: { label: t('subtitle.action.retry'), icon: 'rotate', type: 'warning', secondary: true, run: (job) => reprocessJob(job.id, 'continue') },
   pause: { label: t('subtitle.action.pause'), icon: 'pause', run: (job) => pauseJob(job.id) },
-  download: { label: t('subtitle.action.download'), icon: 'download' },
+  download: { label: t('subtitle.action.download'), icon: 'download', type: 'success', secondary: true },
 }
 const primaryOf = (job: Job) => {
   const action = primaryJobAction(job)
@@ -232,10 +233,10 @@ const batchMenu: MenuItem[] = [
               <td class="col-time" :title="fullDate(job.updated_at)">{{ shortDate(job.updated_at) }}</td>
               <td class="col-actions">
                 <div class="row-actions">
-                  <NButton v-if="primaryJobAction(job) === 'download'" size="small" tag="a" :href="api.jobFileUrl(job.id, 'subtitle')" download>
+                  <NButton v-if="primaryJobAction(job) === 'download'" size="small" type="success" secondary tag="a" :href="api.jobFileUrl(job.id, 'subtitle')" download>
                     <template #icon><AppIcon name="download" /></template>{{ t('subtitle.action.download') }}
                   </NButton>
-                  <NButton v-else-if="primaryOf(job)" size="small" @click="primaryOf(job)!.run?.(job)">
+                  <NButton v-else-if="primaryOf(job)" size="small" :type="primaryOf(job)!.type" :secondary="primaryOf(job)!.secondary" @click="primaryOf(job)!.run?.(job)">
                     <template #icon><AppIcon :name="primaryOf(job)!.icon" /></template>{{ primaryOf(job)!.label }}
                   </NButton>
                   <MoreMenu :items="menuItems(job)" />

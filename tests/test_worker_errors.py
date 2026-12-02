@@ -157,3 +157,21 @@ def test_worker_reregisters_when_master_dropped_it(tmp_path, monkeypatch, regist
             await worker.close()
 
     asyncio.run(check())
+
+
+def test_worker_client_ignores_proxy_env(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+    monkeypatch.setenv("ALL_PROXY", "http://127.0.0.1:9")
+
+    async def check() -> None:
+        worker = Worker(
+            WorkerConfig(server_url="http://127.0.0.1:8766", worker_token="token", cache_dir=tmp_path)
+        )
+        try:
+            assert worker.client._trust_env is False
+            assert worker.client._mounts == {}
+        finally:
+            await worker.close()
+
+    asyncio.run(check())

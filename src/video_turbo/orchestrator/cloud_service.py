@@ -30,18 +30,20 @@ from ..cloud.base import (
     CAP_IDLE_CLOSE,
     CAP_SAVE_IMAGE,
     CAP_SHUTDOWN,
+    CAP_SSH,
     CloudError,
     CloudErrorKind,
     CloudInstance,
     CloudProvider,
 )
-from ..cloud_models import CloudSettings
+from ..cloud_models import CloudBindingRequest, CloudSettings
 from ..config import AppConfig
 from ..database import Database
 from ..i18n import msg
 from ..models import is_ltx_model, utc_now_iso
 from ..plugins import registry
 from ..restore_store import machine_key
+from . import cloud_deploy
 from .integrations import NoticeService
 
 logger = logging.getLogger(__name__)
@@ -405,6 +407,120 @@ class CloudService:
         if instance.status != "stopped":
             raise CloudError(CloudErrorKind.FATAL, msg("cloud.service.notStopped"))
         return instance
+
+    def has_active_launch(self, provider_id: str, instance_id: str) -> bool:
+        for launch_id in self.database.active_cloud_launch_ids():
+            launch = self.database.get_cloud_launch(launch_id, with_log=False)
+            if (
+                launch
+                and launch["provider"] == provider_id
+                and self.launch_instance_id(launch) == instance_id
+            ):
+                return True
+        return False
+
+    async def require_running_ssh(self, provider_id: str, instance_id: str) -> CloudInstance:
+        provider = self.provider(provider_id)
+        if provider is None:
+            raise CloudError(
+                CloudErrorKind.FATAL, msg("cloud.service.unknownProvider", provider_id=provider_id)
+            )
+        if CAP_SSH not in provider.capabilities:
+            raise CloudError(CloudErrorKind.FATAL, msg("cloud.service.noSsh", label=provider.label))
+        items = await self.instances(provider_id, max_age=0)
+        instance = next((item for item in items if item.id == instance_id), None)
+        if instance is None:
+            raise CloudError(CloudErrorKind.FATAL, msg("cloud.service.instanceGone"))
+        if instance.status != "running" or instance.ssh is None:
+            raise CloudError(CloudErrorKind.FATAL, msg("cloud.service.notRunning"))
+        return instance
+
+    async def stop_instance_services(self, provider_id: str, instance_id: str) -> str:
+        """通过 SSH 停止运行中云主机上的所有 Worker 服务，不关闭云主机本身。"""
+        instance = await self.require_running_ssh(provider_id, instance_id)
+        assert instance.ssh is not None
+        known_key = self.database.cloud_host_key(provider_id, instance_id)
+        ssh = instance.ssh.model_copy(update={"host_key": known_key})
+        try:
+            try:
+                await cloud_deploy.stop_worker_services(ssh)
+            finally:
+                if ssh.host_key and ssh.host_key != known_key:
+                    self.database.set_cloud_host_key(provider_id, instance_id, ssh.host_key)
+        except cloud_deploy.DeployError as exc:
+            raise CloudError(CloudErrorKind.FATAL, str(exc)) from exc
+        return msg("cloud.service.servicesStopped", name=instance.title or instance_id[:8])
+
+    async def restart_instance_services(
+        self, provider_id: str, instance_id: str, *, worker_token: str
+    ) -> str:
+        """重启已安装的 Worker 服务：自动识别绑定、建立 SSH 反向隧道并同步接入配置。"""
+        from .cloud_tunnel import WORKER_SERVER_URL
+
+        instance = await self.require_running_ssh(provider_id, instance_id)
+        assert instance.ssh is not None
+        known_key = self.database.cloud_host_key(provider_id, instance_id)
+        ssh = instance.ssh.model_copy(update={"host_key": known_key})
+        try:
+            try:
+                machine = await cloud_deploy.query_machine_id(ssh, timeout=0)
+            finally:
+                if ssh.host_key and ssh.host_key != known_key:
+                    self.database.set_cloud_host_key(provider_id, instance_id, ssh.host_key)
+        except (cloud_deploy.DeployError, ValueError) as exc:
+            raise CloudError(CloudErrorKind.FATAL, msg("launch.identifyFailed", exc=exc)) from exc
+
+        provider = self.provider(provider_id)
+        can_shutdown = bool(provider and CAP_SHUTDOWN in provider.capabilities)
+        existing_for_instance = self.database.cloud_binding_for_instance(provider_id, instance_id)
+        existing_for_machine = self.database.get_cloud_binding(machine)
+        if existing_for_instance and existing_for_instance["machine"] != machine:
+            self.database.unbind_cloud_instance(existing_for_instance["machine"])
+        if (
+            existing_for_machine is None
+            or existing_for_machine["provider"] != provider_id
+            or existing_for_machine["instance_id"] != instance_id
+        ):
+            mode = (
+                existing_for_instance["shutdown_mode"]
+                if existing_for_instance
+                else ("always" if can_shutdown else "off")
+            )
+            if not can_shutdown:
+                mode = "off"
+            self.database.bind_cloud_instance(
+                machine,
+                CloudBindingRequest(
+                    provider=provider_id,
+                    instance_id=instance_id,
+                    instance_title=instance.title or None,
+                    shutdown_mode=mode,
+                ),
+            )
+
+        if self.tunnels is not None:
+            tunnel_error = await self.tunnels.ensure(provider_id, instance_id)
+            if tunnel_error:
+                raise CloudError(
+                    CloudErrorKind.TRANSIENT, msg("launch.tunnelFailed", tunnel_error=tunnel_error)
+                )
+
+        preferred: list[str] = []
+        for launch in self.database.list_cloud_launches(50):
+            if launch["provider"] == provider_id and self.launch_instance_id(launch) == instance_id:
+                preferred = ["asr"] if launch["asr_only"] else list(launch["services"])
+                break
+
+        try:
+            await cloud_deploy.restart_worker_services(
+                ssh,
+                settings={"server_url": WORKER_SERVER_URL, "worker_token": worker_token},
+                profile=cloud_deploy.gpu_profile(instance.gpu_name),
+                services=preferred,
+            )
+        except cloud_deploy.DeployError as exc:
+            raise CloudError(CloudErrorKind.FATAL, str(exc)) from exc
+        return msg("cloud.service.servicesRestarted", name=instance.title or instance_id[:8])
 
 
     async def process_once(self) -> None:

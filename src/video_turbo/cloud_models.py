@@ -66,6 +66,21 @@ class LaunchRequest(BaseModel):
         return bool(self.services)
 
 
+class InstanceDeployRequest(BaseModel):
+    """在已运行的云主机上安装或启动服务。"""
+
+    services: list[DeployService] = Field(min_length=1)
+    shutdown_mode: ShutdownMode = "always"
+    forget_host_key: bool = False
+
+    @model_validator(mode="after")
+    def _resolve_services(self) -> InstanceDeployRequest:
+        self.services = normalize_services(self.services)  # type: ignore[assignment]
+        if not self.services:
+            raise ValueError(msg("cloud.deploy.noServices"))
+        return self
+
+
 class CloudBindingRequest(BaseModel):
     provider: str = Field(min_length=1, max_length=64)
     instance_id: str = Field(min_length=1, max_length=200)

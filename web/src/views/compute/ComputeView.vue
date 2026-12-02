@@ -14,6 +14,7 @@ import CloudProvidersDialog from './CloudProvidersDialog.vue'
 import AddWorkerDialog from './AddWorkerDialog.vue'
 import LocalWorkerCard from './LocalWorkerCard.vue'
 import { addWorkerOpen, openLaunch, providersOpen } from './dialogs'
+import InstanceDeployDialog from './InstanceDeployDialog.vue'
 import LaunchDialog from './LaunchDialog.vue'
 import LaunchLogDialog from './LaunchLogDialog.vue'
 import WorkerCard from './WorkerCard.vue'
@@ -97,6 +98,7 @@ onActivated(() => {
     <AddWorkerDialog />
     <CloudBindDialog />
     <CloudProvidersDialog />
+    <InstanceDeployDialog />
     <LaunchDialog />
     <LaunchLogDialog />
   </section>

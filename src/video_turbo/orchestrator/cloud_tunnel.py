@@ -135,6 +135,7 @@ class TunnelManager:
         self.tasks: dict[tuple[str, str], asyncio.Task[None]] = {}
         # None：已连通；字符串：尚未连通的原因。
         self.errors: dict[tuple[str, str], str | None] = {}
+        self._wake: dict[tuple[str, str], asyncio.Event] = {}
         self._changed = asyncio.Event()
 
 
@@ -155,10 +156,12 @@ class TunnelManager:
         for key in [key for key in self.tasks if key not in desired]:
             self.tasks.pop(key).cancel()
             self.errors.pop(key, None)
+            self._wake.pop(key, None)
         for key in desired:
             task = self.tasks.get(key)
             if task is None or task.done():
                 self.errors.setdefault(key, msg("tunnel.connecting"))
+                self._wake.setdefault(key, asyncio.Event())
                 self.tasks[key] = asyncio.create_task(self._maintain(key))
 
     async def run(self) -> None:
@@ -190,11 +193,14 @@ class TunnelManager:
     async def ensure(
         self, provider_id: str, instance_id: str, timeout: float = ENSURE_TIMEOUT_SECONDS
     ) -> str | None:
-        """部署前调用：等隧道连通。返回 None 表示已连通，否则返回失败原因。"""
+        """部署或启动服务前调用：等隧道连通。返回 None 表示已连通，否则返回失败原因。"""
         key = (provider_id, instance_id)
         self.sync()
         if key not in self.tasks:
             return msg("tunnel.notBound")
+        if self.errors.get(key) is not None and (event := self._wake.get(key)):
+            # 任务可能在关机/重连退避的休眠中，立即唤醒重试。
+            event.set()
         deadline = time.monotonic() + timeout
         while self.errors.get(key) is not None:
             remaining = deadline - time.monotonic()
@@ -206,6 +212,15 @@ class TunnelManager:
             except TimeoutError:
                 break
         return self.errors.get(key)
+
+    async def _sleep(self, key: tuple[str, str], seconds: float) -> None:
+        event = self._wake.setdefault(key, asyncio.Event())
+        try:
+            await asyncio.wait_for(event.wait(), seconds)
+        except TimeoutError:
+            pass
+        finally:
+            event.clear()
 
 
     async def _ssh(self, key: tuple[str, str]) -> SshInfo | str:
@@ -236,6 +251,8 @@ class TunnelManager:
         failures = 0
         notified: str | None = None
         while True:
+            if event := self._wake.get(key):
+                event.clear()
             ssh = await self._ssh(key)
             tunnel: Tunnel | None = None
             message: str
@@ -266,7 +283,7 @@ class TunnelManager:
                 message = msg("tunnel.reconnecting")
                 logger.info("%s 到主程序的连接（SSH 隧道）已断开，准备重连。", self._where(key))
                 self._set(key, message)
-                await asyncio.sleep(self.retry_seconds[0])
+                await self._sleep(key, self.retry_seconds[0])
                 continue
             self._set(key, message)
             # 实例关机属于正常情况；只有实例在运行却连不上时才提醒，同一原因只提醒一次。
@@ -279,7 +296,9 @@ class TunnelManager:
                         msg("tunnel.lostTitle"),
                         msg("tunnel.lost", message=message, where=self._where(key)),
                     )
-                await asyncio.sleep(self.retry_seconds[min(failures, len(self.retry_seconds)) - 1])
+                await self._sleep(
+                    key, self.retry_seconds[min(failures, len(self.retry_seconds)) - 1]
+                )
             else:
                 failures = 0
-                await asyncio.sleep(self.sync_seconds * 2)
+                await self._sleep(key, self.sync_seconds * 2)

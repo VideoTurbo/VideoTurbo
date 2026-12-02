@@ -17,6 +17,7 @@ from .cloud_models import (
     CloudBindingRequest,
     CloudSettings,
     LaunchRequest,
+    LaunchState,
     NoticeLevel,
     normalize_services,
 )
@@ -244,7 +245,15 @@ class CloudStoreMixin(StoreBase):
         return {str(row["restoration_model"]) for row in rows}
 
 
-    def create_cloud_launch(self, request: LaunchRequest) -> str:
+    def create_cloud_launch(
+        self,
+        request: LaunchRequest,
+        *,
+        state: LaunchState = "grabbing",
+        instance_id: str | None = None,
+        grabbed_at: str | None = None,
+        message: str | None = None,
+    ) -> str:
         launch_id = uuid.uuid4().hex[:12]
         now = utc_now_iso()
         with self.connect() as conn:
@@ -253,8 +262,8 @@ class CloudStoreMixin(StoreBase):
                 INSERT INTO cloud_launches
                     (id, provider, method, target_id, target_label, gpu_id, gpu_label, gpu_count,
                      interval_seconds, deploy, services, shutdown_mode, state, message,
-                     created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'grabbing', ?, ?, ?)
+                     instance_id, grabbed_at, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     launch_id,
@@ -269,7 +278,10 @@ class CloudStoreMixin(StoreBase):
                     int(request.deploy),
                     ",".join(request.services),
                     request.shutdown_mode,
-                    msg("cloud.store.launchStarting"),
+                    state,
+                    message if message is not None else msg("cloud.store.launchStarting"),
+                    instance_id,
+                    grabbed_at,
                     now,
                     now,
                 ),
@@ -423,3 +435,11 @@ class CloudStoreMixin(StoreBase):
     def mark_notices_read(self) -> None:
         with self.connect() as conn:
             conn.execute("UPDATE notices SET read_at = ? WHERE read_at IS NULL", (utc_now_iso(),))
+
+    def delete_notice(self, notice_id: int) -> bool:
+        with self.connect() as conn:
+            return conn.execute("DELETE FROM notices WHERE id = ?", (notice_id,)).rowcount == 1
+
+    def clear_notices(self) -> int:
+        with self.connect() as conn:
+            return conn.execute("DELETE FROM notices").rowcount

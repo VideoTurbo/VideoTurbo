@@ -165,6 +165,33 @@ async def test_named_profile_maintains_tunnel(launch_env):  # noqa: F811
     await manager.close()
 
 
+async def test_tunnel_ensure_wakes_sleeping_maintain_loop(launch_env) -> None:  # noqa: F811
+    db, service, _, _ = launch_env
+    FakeLaunchProvider.instances = [_instance("i-1", "stopped")]
+    connector = FakeConnector()
+    # 长休眠间隔：实例从关机变为运行时，ensure() 应立即唤醒而不等待 30 秒。
+    manager = TunnelManager(
+        service,
+        db,
+        local_host="127.0.0.1",
+        local_port=8766,
+        connector=connector,
+        sync_seconds=30,
+        retry_seconds=(30,),
+    )
+    _bind(db)
+    db.set_cloud_host_key("fakelaunch", "i-1", "ssh-ed25519 AAAA")
+    manager.sync()
+    await _until(lambda: "未在运行" in render(manager.error("fakelaunch", "i-1") or ""))
+
+    _set_status("i-1", "running")
+    service.invalidate("fakelaunch")
+    started = time.monotonic()
+    assert await manager.ensure("fakelaunch", "i-1", timeout=2) is None
+    assert time.monotonic() - started < 2
+    await manager.close()
+
+
 # ---------------------------------------------------------------------------
 # 隧道管理
 # ---------------------------------------------------------------------------

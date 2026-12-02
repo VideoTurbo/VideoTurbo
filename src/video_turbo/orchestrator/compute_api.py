@@ -23,6 +23,7 @@ from ..cloud_models import (
     CloudSettings,
     CloudSettingsUpdate,
     CredentialUpdate,
+    InstanceDeployRequest,
     LaunchRequest,
     SaveImageRequest,
     ShutdownModeUpdate,
@@ -270,6 +271,84 @@ async def save_cloud_instance_image(
     except CloudError as exc:
         raise _cloud_http_error(exc) from exc
     return {"accepted": True}
+
+
+@router.post("/api/cloud/instances/{provider_id}/{instance_id}/deploy")
+async def deploy_cloud_instance(
+    request: Request, provider_id: str, instance_id: str, payload: InstanceDeployRequest
+) -> dict:
+    """在已运行的云主机上安装或启动指定服务（自动绑定、建隧道、同步配置并启动）。"""
+    _known_provider(request, provider_id)
+    service = _cloud(request)
+    if service.has_active_launch(provider_id, instance_id):
+        raise HTTPException(status_code=409, detail=msg("api.compute.instanceBusy"))
+    try:
+        instance = await service.require_running_ssh(provider_id, instance_id)
+    except CloudError as exc:
+        raise _cloud_http_error(exc) from exc
+    provider = service.provider(provider_id)
+    shutdown_mode = (
+        payload.shutdown_mode if provider and CAP_SHUTDOWN in provider.capabilities else "off"
+    )
+    database: Database = app_state(request).database
+    if payload.forget_host_key:
+        await asyncio.to_thread(database.set_cloud_host_key, provider_id, instance_id, None)
+    now = datetime.now(UTC).isoformat()
+    launch_request = LaunchRequest(
+        provider=provider_id,
+        method="deploy",
+        target_id=instance.id,
+        target_label=instance.title or instance.id,
+        gpu_id=instance.gpu_id or "existing",
+        gpu_label=instance.gpu_name or instance.title or instance.id,
+        gpu_count=max(1, instance.gpu_count or 1),
+        services=payload.services,
+        shutdown_mode=shutdown_mode,
+    )
+    launch_id = await asyncio.to_thread(
+        database.create_cloud_launch,
+        launch_request,
+        state="deploying",
+        instance_id=instance.id,
+        grabbed_at=now,
+        message=msg("launch.deploying"),
+    )
+    launch = await asyncio.to_thread(database.get_cloud_launch, launch_id, with_log=False)
+    await asyncio.to_thread(service.drop_instance_launches, provider_id, instance_id, keep=launch_id)
+    app_state(request).cloud_launcher.start(launch_id)
+    return launch
+
+
+@router.post("/api/cloud/instances/{provider_id}/{instance_id}/services/stop")
+async def stop_cloud_instance_services(
+    request: Request, provider_id: str, instance_id: str
+) -> dict:
+    _known_provider(request, provider_id)
+    service = _cloud(request)
+    if service.has_active_launch(provider_id, instance_id):
+        raise HTTPException(status_code=409, detail=msg("api.compute.instanceBusy"))
+    try:
+        message = await service.stop_instance_services(provider_id, instance_id)
+    except CloudError as exc:
+        raise _cloud_http_error(exc) from exc
+    return {"ok": True, "message": message}
+
+
+@router.post("/api/cloud/instances/{provider_id}/{instance_id}/services/restart")
+async def restart_cloud_instance_services(
+    request: Request, provider_id: str, instance_id: str
+) -> dict:
+    _known_provider(request, provider_id)
+    service = _cloud(request)
+    if service.has_active_launch(provider_id, instance_id):
+        raise HTTPException(status_code=409, detail=msg("api.compute.instanceBusy"))
+    try:
+        message = await service.restart_instance_services(
+            provider_id, instance_id, worker_token=app_state(request).worker_token
+        )
+    except CloudError as exc:
+        raise _cloud_http_error(exc) from exc
+    return {"ok": True, "message": message}
 
 
 def _cloud_settings_view(database: Database) -> dict:

@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
-from fastapi import FastAPI, Query, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 
@@ -357,6 +357,21 @@ def list_notices(
 def read_notices(request: Request) -> dict:
     app_state(request).database.mark_notices_read()
     return app_state(request).database.notice_summary()
+
+
+@app.delete("/api/notices")
+def clear_notices(request: Request) -> dict:
+    database: Database = app_state(request).database
+    deleted = database.clear_notices()
+    return {**database.notice_summary(), "deleted": deleted}
+
+
+@app.delete("/api/notices/{notice_id}")
+def delete_notice(request: Request, notice_id: int) -> dict:
+    database: Database = app_state(request).database
+    if not database.delete_notice(notice_id):
+        raise HTTPException(status_code=404, detail=msg("api.noticeNotFound"))
+    return {**database.notice_summary(), "deleted": True}
 
 
 def _watch_stdin(stream, loop: asyncio.AbstractEventLoop, stop: Callable[[], None]) -> None:

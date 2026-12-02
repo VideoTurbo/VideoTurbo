@@ -89,10 +89,14 @@ async function unbind(): Promise<void> {
       <div v-else-if="!groups" class="muted">{{ t('compute.bind.loading') }}</div>
       <template v-else>
         <div v-for="group in groups.filter((g) => g.error)" :key="group.provider" class="warning bad">{{ t('common.labelError', { label: group.label, error: group.error }) }}</div>
-        <label v-for="option in options" :key="option.value" class="option" :class="{ disabled: option.taken, checked: picked === option.value }">
-          <NRadio :checked="picked === option.value" :disabled="option.taken" name="cloud-bind" @update:checked="picked = option.value" />
+        <div
+          v-for="option in options" :key="option.value" class="option"
+          :class="{ disabled: option.taken, checked: picked === option.value }"
+          @click="!option.taken && (picked = option.value)"
+        >
+          <NRadio :checked="picked === option.value" :disabled="option.taken" name="cloud-bind" @click.stop @update:checked="picked = option.value" />
           <span><b>{{ option.title }}</b><span class="option-meta">{{ option.meta }}</span><span class="option-meta path">{{ option.id }}</span></span>
-        </label>
+        </div>
         <div v-if="!options.length && !groups.some((g) => g.error)" class="empty">{{ t('compute.noHosts') }}</div>
       </template>
     </div>

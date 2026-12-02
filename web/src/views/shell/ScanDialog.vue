@@ -59,10 +59,18 @@ async function start(): Promise<void> {
   <NModal v-model:show="show" preset="card" class="modal-card" :title="t('scan.title')">
     <p class="lead">{{ t('scan.help') }}</p>
     <div class="option-list">
-      <label v-for="library in libraries" :key="library.id" class="option" :class="{ disabled: !library.enabled, checked: picked.has(library.id) }">
-        <NCheckbox :checked="picked.has(library.id)" :disabled="!library.enabled" @update:checked="(checked: boolean) => toggle(library.id, checked)" />
+      <div
+        v-for="library in libraries" :key="library.id" class="option"
+        :class="{ disabled: !library.enabled, checked: picked.has(library.id) }"
+        @click="library.enabled && toggle(library.id, !picked.has(library.id))"
+      >
+        <NCheckbox
+          :checked="picked.has(library.id)" :disabled="!library.enabled"
+          @click.stop
+          @update:checked="(checked: boolean) => toggle(library.id, checked)"
+        />
         <span>{{ library.name }}<span v-if="!library.enabled" class="option-meta">{{ t('scan.disabled') }}</span></span>
-      </label>
+      </div>
     </div>
     <template #footer>
       <div class="modal-actions">

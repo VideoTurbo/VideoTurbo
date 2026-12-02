@@ -99,8 +99,11 @@ def test_mode_is_read_from_the_main_app_and_cached(tmp_path: Path, monkeypatch: 
 
         import httpx
 
-        monkeypatch.setattr(httpx, "get", lambda url, headers, timeout: client.get(url.removeprefix("http://main"),
-                                                                                    headers=headers))
+        def fake_get(url, headers, timeout, **kwargs):
+            assert kwargs.get("trust_env") is False
+            return client.get(url.removeprefix("http://main"), headers=headers)
+
+        monkeypatch.setattr(httpx, "get", fake_get)
         config = _config(tmp_path)
         config.server_url = "http://main"
         config_file = tmp_path / "worker" / "worker.yaml"

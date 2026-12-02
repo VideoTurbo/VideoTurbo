@@ -208,13 +208,13 @@ async function runBatch(action: RestoreAction): Promise<void> {
               <td class="col-time" :title="fullDate(media.updated_at)">{{ shortDate(media.updated_at) }}</td>
               <td class="col-actions">
                 <div class="row-actions">
-                  <NButton v-if="media.status === 'pending' && media.actions.includes('restore')" size="small" @click="openDialog([media])">
+                  <NButton v-if="media.status === 'pending' && media.actions.includes('restore')" size="small" type="primary" secondary @click="openDialog([media])">
                     <template #icon><AppIcon name="wand" /></template>{{ t('restore.action.restore') }}
                   </NButton>
-                  <NButton v-else-if="media.job && media.actions.includes('cancel')" size="small" @click="runAction(media.job.id, 'cancel')">
+                  <NButton v-else-if="media.job && media.actions.includes('cancel')" size="small" type="error" secondary @click="runAction(media.job.id, 'cancel')">
                     <template #icon><AppIcon name="x" /></template>{{ t('restore.action.cancel') }}
                   </NButton>
-                  <NButton v-else-if="media.job && media.actions.includes('retry')" size="small" @click="runAction(media.job.id, 'retry')">
+                  <NButton v-else-if="media.job && media.actions.includes('retry')" size="small" type="warning" secondary @click="runAction(media.job.id, 'retry')">
                     <template #icon><AppIcon name="rotate" /></template>{{ t('restore.action.retry') }}
                   </NButton>
                   <MoreMenu :items="menuItems(media)" />

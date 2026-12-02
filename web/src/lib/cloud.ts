@@ -117,12 +117,14 @@ export function instanceEntries(
 
 /** 实例上可以做的操作。 */
 export type InstanceAction =
-  | 'stop' | 'continueAsr' | 'redeploy' | 'trustHostKey' | 'log' | 'shutdown' | 'start' | 'destroy' | 'forget' | 'clear'
+  | 'stop' | 'continueAsr' | 'redeploy' | 'trustHostKey' | 'deploy' | 'restartServices' | 'stopServices'
+  | 'log' | 'shutdown' | 'start' | 'destroy' | 'forget' | 'clear'
 
 /** 一项实例在卡片和列表两种视图里共用的展示内容。创建任务不单独出现，只体现为实例的状态、部署情况和可做的操作。 */
 export interface InstanceCard {
   key: string
   provider: string
+  canShutdown: boolean
   instance?: CloudInstance
   launch?: Launch
   title: string
@@ -179,48 +181,69 @@ export function instanceCard(entry: InstanceEntry, machineTitle: (key: string) =
     const ended = task.instance_id ? { tone: 'warn' as Tone, statusText: t('cloud.instance.gone') }
       : task.state === 'cancelled' ? { tone: '' as Tone, statusText: t('cloud.instance.stopped') } : { tone: 'bad' as Tone, statusText: t('cloud.launch.createFailed') }
     return {
-      ...base, ...(stage || ended), title: gpu, sub: task.target_label, deploy, hint: '',
+      ...base, canShutdown: false, ...(stage || ended), title: gpu, sub: task.target_label, deploy, hint: '',
       gpu, region: '—', uptime: '—', machine: task.machine ? machineTitle(task.machine) : '—',
       meta: [[t('compute.instances.col.platform'), base.platform], [t('compute.instances.col.method'), task.target_label]],
       primary: busy ? 'stop' : 'clear', menu: ['log'],
     }
   }
   const can = (capability: string) => entry.capabilities.includes(capability)
+  const canShutdown = can('shutdown'), canSsh = can('ssh')
   const running = instance.status === 'running', stopped = instance.status === 'stopped'
   const gpu = (instance.gpu_name || '—') + (instance.gpu_count > 1 ? ` ×${instance.gpu_count}` : '')
   const uptime = running && instance.started_at ? duration(now / 1000 - instance.started_at) : '—'
   const machine = instance.machine ? machineTitle(instance.machine) : t('cloud.unbound')
   // 不支持关机接口的平台（手动 SSH）只能在平台网页上关机。
-  const manual = !can('shutdown')
+  const manual = !canShutdown
   let hint = ''
-  if (running && !instance.machine && !busy) hint = manual ? t('cloud.hint.createToInstall') : t('cloud.hint.bindToShutdown')
-  else if (manual && instance.machine) hint = t('cloud.hint.manualShutdown')
+  if (running && !instance.machine && !busy) {
+    hint = canSsh ? t('cloud.hint.startServices') : manual ? t('cloud.hint.createToInstall') : t('cloud.hint.bindToShutdown')
+  } else if (manual && instance.machine) {
+    hint = t('cloud.hint.manualShutdown')
+  }
 
   const deployActions = launch ? launchActions(launch) : null
   const available: Record<InstanceAction, boolean> = {
     stop: busy,
-    // 部署要通过 SSH 登录实例，只有运行中才能做；已关机时先开机。
+    // 部署与服务管理要通过 SSH 登录实例，只有运行中才能做；已关机时先开机。
     continueAsr: running && !!deployActions?.continueAsr,
     redeploy: running && !!deployActions?.redeploy,
     trustHostKey: running && !!deployActions?.trustHostKey,
+    deploy: running && !busy && canSsh,
+    restartServices: running && !busy && canSsh,
+    stopServices: running && !busy && canSsh,
     log: !!launch,
-    shutdown: can('shutdown') && (running || instance.status === 'starting'),
+    shutdown: canShutdown && (running || instance.status === 'starting'),
     // 已有任务在给这台实例开机时，不再重复发起，也不能销毁。
     start: stopped && !busy && can('launch') && entry.launchMethods.includes('startup'),
     destroy: stopped && !busy && can('destroy'),
     forget: can('forget'),
     clear: !!launch && !busy,
   }
-  // 最该做的一件事：进行中先给“停止”，部署出问题先给补救办法，其余按开关机。
+  // 最该做的一件事：进行中先给“停止”，部署出问题先给补救办法，开机后还没装/绑服务先给“启动服务”，其余按开关机。
   const failed = launch?.state === 'deploy_failed' || launch?.state === 'nvenc_failed'
-  const order: InstanceAction[] = ['stop', 'continueAsr', ...(failed ? ['redeploy' as const] : []), 'shutdown', 'start']
+  const needsDeploy = available.deploy && !instance.machine && !(launch?.state === 'running' && launch.services.length > 0)
+  const order: InstanceAction[] = [
+    'stop',
+    'continueAsr',
+    ...(failed ? ['redeploy' as const] : []),
+    ...(needsDeploy ? ['deploy' as const] : []),
+    'shutdown',
+    'deploy',
+    'start',
+  ]
   const primary = order.find((action) => available[action]) || null
-  const groups: InstanceAction[][] = [['log', 'continueAsr', 'redeploy', 'trustHostKey', 'clear'], ['shutdown', 'start'], ['destroy', 'forget']]
+  const groups: InstanceAction[][] = [
+    ['deploy', 'restartServices', 'stopServices'],
+    ['log', 'continueAsr', 'redeploy', 'trustHostKey', 'clear'],
+    ['shutdown', 'start'],
+    ['destroy', 'forget'],
+  ]
   const menu = groups.map((group) => group.filter((action) => available[action] && action !== primary))
     .filter((group) => group.length)
     .flatMap((group, index): (InstanceAction | '-')[] => (index ? ['-', ...group] : group))
   return {
-    ...base, instance, hint, gpu, uptime, machine, deploy, primary, menu,
+    ...base, canShutdown, instance, hint, gpu, uptime, machine, deploy, primary, menu,
     title: instance.title || t('cloud.instance.unnamed'), sub: instance.id,
     ...(stage || { tone: running ? 'good' : stopped ? '' : 'work', statusText: instance.status_text }),
     region: instance.region || '—',
@@ -240,6 +263,9 @@ export function instanceActionLabel(card: InstanceCard, action: InstanceAction):
     case 'continueAsr': return t('cloud.action.continueAsr')
     case 'redeploy': return t('cloud.action.redeploy')
     case 'trustHostKey': return t('cloud.action.trust')
+    case 'deploy': return t('cloud.action.deploy')
+    case 'restartServices': return t('cloud.action.restartServices')
+    case 'stopServices': return t('cloud.action.stopServices')
     case 'log': return t('compute.instances.viewLog')
     case 'shutdown': return t('cloud.action.shutdown')
     case 'start': return t('cloud.action.start')

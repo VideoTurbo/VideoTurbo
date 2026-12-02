@@ -168,6 +168,7 @@ def fetch_mode(config: WorkerConfig, config_file: Path) -> dict | None:
                 f"{config.server_url.rstrip('/')}/api/worker/asr-settings",
                 headers={"X-Worker-Token": config.worker_token, PROTOCOL_HEADER: str(WORKER_PROTOCOL_VERSION)},
                 timeout=SERVER_TIMEOUT_SECONDS,
+                trust_env=False,
             )
             response.raise_for_status()
             mode = response.json()

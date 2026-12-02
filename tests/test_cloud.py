@@ -739,3 +739,22 @@ def test_draining_machine_gets_no_jobs(client: TestClient, tmp_path: Path) -> No
 
 def test_ui_settings_defaults(client: TestClient) -> None:
     assert client.get("/api/settings/ui").json() == {"show_posters": True, "notice_sound": True}
+
+
+def test_delete_and_clear_notices(client: TestClient) -> None:
+    db: Database = app.state.database
+    first = db.add_notice("info", "提醒一", "内容一")
+    second = db.add_notice("warning", "提醒二", "内容二")
+    third = db.add_notice("error", "提醒三", "内容三")
+    assert client.get("/api/notices").json()["unread"] == 3
+
+    removed = client.delete(f"/api/notices/{second}")
+    assert removed.status_code == 200
+    assert removed.json() == {"unread": 2, "latest_id": third, "deleted": True}
+    assert [item["id"] for item in client.get("/api/notices").json()["items"]] == [third, first]
+    assert client.delete(f"/api/notices/{second}").status_code == 404
+
+    cleared = client.delete("/api/notices")
+    assert cleared.status_code == 200
+    assert cleared.json() == {"unread": 0, "latest_id": 0, "deleted": 2}
+    assert client.get("/api/notices").json()["items"] == []

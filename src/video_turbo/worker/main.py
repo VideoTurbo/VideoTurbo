@@ -87,10 +87,12 @@ class Worker:
             "X-Worker-Token": config.worker_token,
             PROTOCOL_HEADER: str(WORKER_PROTOCOL_VERSION),
         }
+        # 不读取系统 http_proxy/https_proxy 环境变量，避免云主机预设代理劫持到主程序（含 127.0.0.1 隧道）的请求。
         self.client = httpx.AsyncClient(
             base_url=config.server_url.rstrip("/"),
             headers=self.headers,
             timeout=120,
+            trust_env=False,
             event_hooks={"response": [_check_protocol]},
         )
         self.restore = RestorePipeline(

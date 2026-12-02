@@ -195,6 +195,41 @@ describe('cloud', () => {
     expect(fine).toMatchObject({ deploy: { tone: 'good', text: '已安装：字幕识别' }, primary: 'shutdown', menu: ['log', 'redeploy', 'clear'] })
   })
 
+  it('exposes service actions on running SSH-capable instances', () => {
+    const sshGroup: CloudInstanceGroup = {
+      provider: 'p', label: '测试云', capabilities: ['shutdown', 'launch', 'destroy', 'ssh'], launch_methods: ['startup'],
+      instances: [
+        { id: 'i-unbound', title: '裸开机', status: 'running', status_text: '运行中', gpu_name: 'RTX 5090', gpu_count: 1 },
+        { id: 'i-bound', title: '已绑定', status: 'running', status_text: '运行中', gpu_name: 'RTX 5090', gpu_count: 1, machine: 'gpu-1' },
+        { id: 'i-off', title: '关机中', status: 'stopped', status_text: '已关机', gpu_name: 'RTX 5090', gpu_count: 1 },
+      ],
+    }
+    const manualGroup: CloudInstanceGroup = {
+      provider: 'ssh', label: 'SSH', capabilities: ['launch', 'ssh', 'forget'], launch_methods: ['connect'],
+      instances: [
+        { id: 'host-22', title: '1.2.3.4:22', status: 'running', status_text: '运行中', gpu_name: 'RTX 4090', gpu_count: 1 },
+      ],
+    }
+    const cards = instanceEntries([sshGroup, manualGroup], [], () => '测试云').map((entry) => instanceCard(entry, String, now))
+    const [unbound, bound, off, manual] = cards
+    // 刚开机未绑定服务的云主机：主按钮是“启动服务”，菜单里有重启/停止服务与关机。
+    expect(unbound).toMatchObject({
+      canShutdown: true, primary: 'deploy', menu: ['restartServices', 'stopServices', '-', 'shutdown'],
+      hint: '点“启动服务”自动连接并运行',
+    })
+    expect(instanceActionLabel(unbound!, 'deploy')).toBe('启动服务')
+    expect(instanceActionLabel(unbound!, 'restartServices')).toBe('重启服务')
+    expect(instanceActionLabel(unbound!, 'stopServices')).toBe('停止服务')
+    // 已绑定机器的运行中云主机：主按钮仍是关机，服务控制收进菜单顶部。
+    expect(bound).toMatchObject({ primary: 'shutdown', menu: ['deploy', 'restartServices', 'stopServices'] })
+    // 已关机云主机不显示 SSH 服务控制。
+    expect(off).toMatchObject({ primary: 'start', menu: ['destroy'] })
+    // 手动 SSH 主机：主按钮是“启动服务”，菜单含重启/停止服务与移除连接。
+    expect(manual).toMatchObject({
+      canShutdown: false, primary: 'deploy', menu: ['restartServices', 'stopServices', '-', 'forget'],
+    })
+  })
+
   it('explains the auto-shutdown state of a bound machine', () => {
     const binding = (extra: Partial<CloudBinding>): CloudBinding =>
       ({ provider: 'p', provider_label: 'P', instance_id: 'i', shutdown_mode: 'always', configured: true, idle_minutes: 30, ...extra })
