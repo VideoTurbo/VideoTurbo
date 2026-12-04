@@ -244,10 +244,8 @@ class TranslationUpstreamPool:
                             upstream.name,
                             upstream.consecutive_failures,
                         )
-            elif clear_failures and upstream.enabled and upstream.consecutive_failures:
-                state_changed = True
-                upstream.consecutive_failures = 0
-                upstream.last_error = None
+            elif clear_failures:
+                state_changed = self._clear_failures(upstream)
             if state_changed:
                 self._persist_states()
             self._condition.notify_all()
@@ -279,11 +277,34 @@ class TranslationUpstreamPool:
     async def response_succeeded(self, upstream: UpstreamRuntime) -> None:
         """只有响应完成解析和业务校验后才清除连续失败。"""
         async with self._condition:
-            if upstream.enabled and upstream.consecutive_failures:
-                upstream.consecutive_failures = 0
-                upstream.last_error = None
+            if self._clear_failures(upstream, mark_probe_passed=True):
                 self._persist_states()
             self._condition.notify_all()
+
+    @staticmethod
+    def _clear_failures(
+        upstream: UpstreamRuntime, *, mark_probe_passed: bool = False
+    ) -> bool:
+        """请求成功后清除连续失败和报错；停用节点保留报错，说明停用原因。
+
+        mark_probe_passed：真实翻译成功即证明节点可用，把失败的测试结果改记为通过，
+        保留上次测试的时间和耗时。
+        """
+        if not upstream.enabled:
+            return False
+        changed = False
+        if upstream.consecutive_failures or upstream.last_error:
+            upstream.consecutive_failures = 0
+            upstream.last_error = None
+            changed = True
+        if mark_probe_passed and (
+            upstream.last_probe_error
+            or upstream.last_probe_status not in (None, "compatible")
+        ):
+            upstream.last_probe_status = "compatible"
+            upstream.last_probe_error = None
+            changed = True
+        return changed
 
     async def record_probe(
         self,
