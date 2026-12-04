@@ -462,6 +462,71 @@ def test_success_resets_upstream_consecutive_failure_count() -> None:
     assert node["failure_count"] == 7
 
 
+def _single_node_pool() -> TranslationUpstreamPool:
+    return TranslationUpstreamPool(
+        TranslationConfig(
+            api_key=None,
+            model="grok-4.5",
+            upstreams=[
+                {
+                    "name": "node-1",
+                    "base_url": "http://node-1/v1",
+                    "api_key": "token-1",
+                }
+            ],
+        )
+    )
+
+
+def test_success_clears_last_error_even_without_consecutive_failures() -> None:
+    async def run() -> dict:
+        pool = _single_node_pool()
+        runtime = await pool.acquire(set())
+        assert runtime is not None
+        runtime.last_error = "旧报错"
+        await pool.release(runtime)
+        return pool.snapshot()[0]
+
+    assert asyncio.run(run())["last_error"] is None
+
+
+def test_translation_success_clears_errors_and_marks_probe_passed() -> None:
+    async def run() -> dict:
+        pool = _single_node_pool()
+        runtime = await pool.acquire(set())
+        assert runtime is not None
+        await pool.release(runtime, failed=True, error="测试失败")
+        await pool.record_probe(
+            runtime, compatible=False, error="测试失败", duration_seconds=1.5
+        )
+        runtime.cooldown_until = 0.0
+        runtime = await pool.acquire(set())
+        assert runtime is not None
+        await pool.release(runtime, clear_failures=False)
+        await pool.response_succeeded(runtime)
+        return pool.snapshot()[0]
+
+    node = asyncio.run(run())
+    assert node["consecutive_failures"] == 0
+    assert node["last_error"] is None
+    assert node["last_probe_status"] == "compatible"
+    assert node["last_probe_error"] is None
+    assert node["last_probe_seconds"] == 1.5
+    assert node["last_probe_at"] is not None
+
+
+def test_translation_success_keeps_untested_probe_state() -> None:
+    async def run() -> dict:
+        pool = _single_node_pool()
+        runtime = await pool.acquire(set())
+        assert runtime is not None
+        await pool.release(runtime, clear_failures=False)
+        await pool.response_succeeded(runtime)
+        return pool.snapshot()[0]
+
+    assert asyncio.run(run())["last_probe_status"] is None
+
+
 def test_extract_json_accepts_structured_object_and_legacy_array() -> None:
     items = [{"cue_id": 1, "text": "早上好"}]
 
