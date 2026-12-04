@@ -120,19 +120,6 @@ def test_cpu_worker_device_is_preserved_in_database(tmp_path):
     assert db.list_workers()[0]["device_type"] == "cpu"
 
 
-def test_mac_installer_uses_native_pytorch_index(monkeypatch):
-    path = Path(__file__).resolve().parents[1] / "tools/install_whisperjav.py"
-    spec = importlib.util.spec_from_file_location("install_whisperjav", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    monkeypatch.delenv("VIDEO_TURBO_PYPI_INDEX_URL", raising=False)
-    assert module.torch_packages("Darwin", "auto", False)[-1] == (
-        "https://pypi.tuna.tsinghua.edu.cn/simple"
-    )
-    assert module.torch_packages("Linux", "cpu", True)[-1].endswith("/cpu")
-    assert module.torch_packages("Linux", "auto", True)[-1].endswith("/cu130")
-
-
 def load_installer(name="cuda_installer"):
     path = Path(__file__).resolve().parents[1] / "tools/install_whisperjav.py"
     spec = importlib.util.spec_from_file_location(name, path)
@@ -141,62 +128,101 @@ def load_installer(name="cuda_installer"):
     return module
 
 
+def test_installer_sources_follow_platform(monkeypatch):
+    module = load_installer("source_installer")
+    monkeypatch.delenv("VIDEO_TURBO_PYPI_INDEX_URL", raising=False)
+    monkeypatch.delenv("VIDEO_TURBO_TORCH_INDEX_URL", raising=False)
+    assert module.torch_packages("Darwin", "auto", False)[-1] == (
+        "https://pypi.tuna.tsinghua.edu.cn/simple"
+    )
+    for system in ("Linux", "Windows"):
+        assert module.torch_packages(system, "cpu", True)[-1].endswith("/cpu")
+        assert module.torch_packages(system, "auto", False)[-1].endswith("/cpu")
+        assert module.torch_packages(system, "auto", True)[-1].endswith("/cu130")
+
+
 @pytest.mark.parametrize(
-    ("gpus", "expected"),
+    ("system", "cuda", "expected"),
     [
-        ([("575.51.03", "12.0")], "cu128"),  # RTX 5090 on R575
-        ([("570.86.10", "8.9")], "cu128"),
-        ([("550.54.15", "8.6")], "cu126"),  # CUDA 12.4 era driver on RTX 3090
-        ([("535.183.01", "")], "cu126"),  # Driver too old for compute_cap query
-        ([("525.60.13", "8.9")], "cu126"),
-        ([], "cu128"),  # Unknown driver keeps the historical default
-        ([("575.51", "8.6"), ("550.54", "8.9")], "cu126"),  # Lowest driver wins
+        ("Linux", True, ["torch==2.12.1+cu130", "torchvision==0.27.1+cu130",
+                         "torchaudio==2.11.0+cu130", "torchcodec==0.14.0+cu130"]),
+        # 桌面版只带静态 ffmpeg，不装需要 FFmpeg 共享库的 TorchCodec。
+        ("Windows", True, ["torch==2.12.1+cu130", "torchvision==0.27.1+cu130", "torchaudio==2.11.0+cu130"]),
+        ("Windows", False, ["torch==2.12.1+cpu", "torchvision==0.27.1+cpu", "torchaudio==2.11.0+cpu"]),
+        ("Linux", False, ["torch==2.12.1+cpu", "torchvision==0.27.1+cpu", "torchaudio==2.11.0+cpu"]),
+        ("Darwin", False, ["torch==2.12.1", "torchvision==0.27.1", "torchaudio==2.11.0"]),
     ],
 )
-def test_torch_cuda_index_follows_host_driver(monkeypatch, gpus, expected):
+def test_every_platform_uses_jasna_torch_versions(system, cuda, expected):
+    module = load_installer()
+    assert module.torch_pins(system, cuda) == expected
+    device_args = module.torch_packages(system, "auto", cuda)
+    assert device_args[: len(expected)] == expected
+
+
+def test_mac_installer_requires_macos_14(monkeypatch):
+    module = load_installer("mac_installer")
+    monkeypatch.setattr(sys, "argv", ["install_whisperjav.py", "--check-cuda"])
+    monkeypatch.setattr(module.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(module.platform, "mac_ver", lambda: ("13.6.1", ("", "", ""), "arm64"))
+    with raises_rendered(SystemExit, "macOS 14"):
+        module.main()
+    monkeypatch.setattr(module.platform, "mac_ver", lambda: ("14.0", ("", "", ""), "arm64"))
+    module.main()
+
+
+@pytest.mark.parametrize(
+    "gpus",
+    [
+        [("580.65.06", "8.6")],
+        [("590.44.01", "12.0"), ("580.95.05", "8.9")],
+    ],
+)
+def test_cuda_driver_check_accepts_cuda13_drivers(monkeypatch, gpus):
     module = load_installer()
     monkeypatch.delenv("VIDEO_TURBO_TORCH_CUDA", raising=False)
-    assert module.select_cuda_index(gpus, "Windows")[0] == expected
-    assert module.torch_packages("Windows", "auto", True, expected)[-1].endswith("/" + expected)
+    assert "cu130" in module.check_cuda_driver(gpus)
 
 
 @pytest.mark.parametrize(
     ("gpus", "message"),
     [
-        ([("560.35.03", "12.0")], "Blackwell"),
-        ([("565.57", "10.0")], "Blackwell"),
+        ([("575.51.03", "12.0")], "575"),
+        ([("590.44.01", "12.0"), ("550.54", "8.9")], "550"),  # Lowest driver wins
         ([("520.61.05", "8.6")], "过旧"),
+        ([], "无法读取"),
     ],
 )
-def test_torch_cuda_index_rejects_unsupported_drivers(monkeypatch, gpus, message):
+def test_cuda_driver_check_rejects_old_or_unknown_drivers(monkeypatch, gpus, message):
     module = load_installer()
     monkeypatch.delenv("VIDEO_TURBO_TORCH_CUDA", raising=False)
     with raises_rendered(SystemExit, message):
-        module.select_cuda_index(gpus, "Windows")
+        module.check_cuda_driver(gpus)
 
 
-def test_torch_cuda_index_can_be_overridden(monkeypatch):
+def test_cuda_override_only_accepts_cu130(monkeypatch):
     module = load_installer()
-    monkeypatch.setenv("VIDEO_TURBO_TORCH_CUDA", "CU126")
-    assert module.select_cuda_index([("575.51", "12.0")], "Windows")[0] == "cu126"
-    monkeypatch.setenv("VIDEO_TURBO_TORCH_CUDA", "cu124")
-    with raises_rendered(SystemExit, "VIDEO_TURBO_TORCH_CUDA"):
-        module.select_cuda_index([], "Windows")
-
-
-def test_linux_cuda_uses_jasna_versions_and_requires_compatible_driver(monkeypatch):
-    installer = load_installer()
-    monkeypatch.delenv("VIDEO_TURBO_TORCH_CUDA", raising=False)
-    assert installer.select_cuda_index([("580.65.06", "8.6")], "Linux")[0] == "cu130"
-    pins = installer.torch_packages("Linux", "cuda", True)
-    assert {"torch==2.12.1+cu130", "torchvision==0.27.1+cu130",
-            "torchaudio==2.11.0+cu130", "torchcodec==0.14.0+cu130"} <= set(pins)
-    for gpus in ([], [("575.51", "12.0")]):
-        with pytest.raises(SystemExit, match="580"):
-            installer.select_cuda_index(gpus, "Linux")
+    monkeypatch.setenv("VIDEO_TURBO_TORCH_CUDA", "CU130")
+    assert "cu130" in module.check_cuda_driver([("580.65.06", "8.6")])
     monkeypatch.setenv("VIDEO_TURBO_TORCH_CUDA", "cu128")
-    with pytest.raises(SystemExit, match="cu130"):
-        installer.select_cuda_index([("580.65.06", "8.6")], "Linux")
+    with raises_rendered(SystemExit, "cu130"):
+        module.check_cuda_driver([("580.65.06", "8.6")])
+
+
+@pytest.mark.parametrize(
+    ("runtime", "expected"),
+    [
+        (None, True),  # 环境坏了
+        (("3.11", "2.8.0+cu128"), True),  # 旧版桌面环境
+        (("3.12", "2.8.0+cu128"), True),
+        (("3.11", "2.12.1+cu130"), True),
+        (("3.12", "2.12.1+cu130"), False),
+        (("3.12", ""), False),  # 上次没装完 PyTorch，接着装
+    ],
+)
+def test_installer_rebuilds_environment_when_runtime_changes(runtime, expected):
+    module = load_installer()
+    assert module.needs_fresh_venv(runtime, "3.12", "2.12.1+cu130") is expected
 
 
 def test_query_nvidia_gpus_falls_back_without_compute_cap(monkeypatch):
@@ -245,6 +271,9 @@ def test_installer_repairs_existing_environment_without_pip(tmp_path, monkeypatc
     def run(command, **kwargs):
         nonlocal repaired
         calls.append(command)
+        if command[1:3] == ["-I", "-c"] and "importlib.metadata" in command[3]:
+            # 已有环境的 Python 版本相同，也还没装 PyTorch：保留并修复，不重建。
+            return SimpleNamespace(returncode=0, stdout="{}.{} \n".format(*sys.version_info[:2]))
         if command[1:] == ["-m", "pip", "--version"]:
             return SimpleNamespace(returncode=1)
         if command[1:3] == ("-m", "ensurepip"):
@@ -258,6 +287,36 @@ def test_installer_repairs_existing_environment_without_pip(tmp_path, monkeypatc
     assert repaired
     marker = json.loads((venv / "video-turbo-whisperjav.json").read_text())
     assert marker["ensemble"] is True
+
+
+def test_installer_rebuilds_environment_with_old_pytorch(tmp_path, monkeypatch):
+    path = Path(__file__).resolve().parents[1] / "tools/install_whisperjav.py"
+    module = load_installer("rebuild_installer")
+    venv = tmp_path / "isolated"
+    executable = venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+    executable.parent.mkdir(parents=True)
+    executable.touch()
+    (venv / "nvidia-cu12-leftover").touch()
+    monkeypatch.setattr(sys, "argv", [str(path), "--venv", str(venv)])
+    monkeypatch.setattr(module.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(module.platform, "mac_ver", lambda: ("15.1", ("", "", ""), "arm64"))
+    monkeypatch.setattr(module.shutil, "which", lambda name: str(tmp_path / name))
+    monkeypatch.setattr(module.select_sources, "select", lambda names: {})
+    created = []
+
+    def run(command, **kwargs):
+        if command[1:3] == ["-I", "-c"] and "importlib.metadata" in command[3]:
+            return SimpleNamespace(returncode=0, stdout="{}.{} 2.8.0\n".format(*sys.version_info[:2]))
+        if command[1:3] == ("-m", "venv"):
+            assert not venv.exists(), "必须先删除旧环境"
+            executable.parent.mkdir(parents=True)
+            executable.touch()
+            created.append(command)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(module.subprocess, "run", run)
+    module.main()
+    assert created and not (venv / "nvidia-cu12-leftover").exists()
 
 
 def test_linux_installer_checks_native_runtime_before_installing_packages(tmp_path, monkeypatch):

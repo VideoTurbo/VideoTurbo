@@ -1,6 +1,6 @@
 """桌面版的识别运行环境：安装、写配置、查状态。只用标准库。
 
-桌面外壳（desktop/crates/shell-core/src/worker_env.rs）用附带的 uv 准备好 Python 3.11，再用它运行本脚本。
+桌面外壳（desktop/crates/shell-core/src/worker_env.rs）用附带的 uv 准备好 Python 3.12，再用它运行本脚本。
 源码目录（--bundle）就是安装包里的 worker-bundle（与开云机时推送的部署包相同）。运行环境放在 --root 下，
 布局与源码部署一致（Worker 按 config 文件夹的上一级找 .venv-whisperjav、models、cache）::
 
@@ -148,6 +148,15 @@ def writable_copy(source: Path, target: Path) -> Path:
     return target
 
 
+def python_version(python: Path) -> str | None:
+    """解释器的主次版本，例如 3.12；运行不了时返回 None。"""
+    probe = subprocess.run([str(python), "-I", "-c", "import sys; print('%d.%d' % sys.version_info[:2])"],
+                           capture_output=True, text=True, check=False)
+    if probe.returncode:
+        return None
+    return probe.stdout.strip() or None
+
+
 def _run(command: list[str], env: dict[str, str]) -> None:
     print("$ " + " ".join(command), flush=True)
     subprocess.run(command, env=env, check=True)
@@ -186,6 +195,10 @@ def install(args: argparse.Namespace) -> None:
 
     step(2)
     python = Layout.python(layout.venv)
+    if python.is_file() and python_version(python) != python_version(args.python):
+        # 旧版用 Python 3.11 建的环境，换成外壳准备的版本（与 Jasna 一致的 3.12）。
+        print(f"运行环境的 Python 版本不同，重建 {layout.venv}", flush=True)
+        shutil.rmtree(layout.venv)
     if not python.is_file():
         _run([str(args.uv), "venv", "--python", str(args.python), "--seed", str(layout.venv)], env)
 
@@ -280,7 +293,7 @@ def main(argv: list[str] | None = None) -> int:
     setup.add_argument("--root", type=Path, required=True)
     setup.add_argument("--bundle", type=Path, required=True)
     setup.add_argument("--uv", type=Path, required=True)
-    setup.add_argument("--python", type=Path, required=True, help="uv 准备好的 Python 3.11")
+    setup.add_argument("--python", type=Path, required=True, help="uv 准备好的 Python 3.12")
     setup.add_argument("--ffmpeg-dir", type=Path, required=True)
     setup.add_argument("--device", choices=["auto", "cuda", "cpu"], default="auto")
     config = commands.add_parser("configure", help="写入主程序地址和接入密钥")

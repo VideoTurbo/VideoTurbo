@@ -86,7 +86,7 @@ def test_install_runs_the_steps_in_order(tmp_path: Path, monkeypatch, capsys) ->
     monkeypatch.setattr(tool, "writable_copy", copy)
     root = tmp_path / "worker"
     assert tool.main(["install", "--root", str(root), "--bundle", str(PROJECT), "--uv", "uv",
-                      "--python", "py311", "--ffmpeg-dir", str(tmp_path / "ffmpeg"), "--device", "cpu"]) == 0
+                      "--python", "py312", "--ffmpeg-dir", str(tmp_path / "ffmpeg"), "--device", "cpu"]) == 0
     # 安装包目录可能只读（C:\Program Files）：识别程序从可写的副本构建，装完删除副本。
     assert copies == [(PROJECT, root / "build-src")] and commands[2][-1] == str(root / "build-src")
     assert not (root / "build-src").exists()
@@ -106,6 +106,27 @@ def test_install_runs_the_steps_in_order(tmp_path: Path, monkeypatch, capsys) ->
     assert (state["version"], state["worker_protocol"]) == (__version__, str(WORKER_PROTOCOL_VERSION))
 
 
+@pytest.mark.parametrize(("existing", "rebuilt"), [("3.11", True), ("3.12", False)])
+def test_install_rebuilds_environment_from_another_python(tmp_path: Path, monkeypatch, existing, rebuilt) -> None:
+    tool = load_tool()
+    monkeypatch.setattr(tool.select_sources, "select", lambda names: {})
+    monkeypatch.setattr(tool, "ensure_git", lambda layout, env: None)
+    monkeypatch.setattr(tool, "writable_copy", lambda source, target: target)
+    root = tmp_path / "worker"
+    python = tool.Layout.python(root / ".venv")
+    python.parent.mkdir(parents=True)
+    python.touch()
+    (root / ".venv" / "old-package").touch()
+    monkeypatch.setattr(tool, "python_version", lambda path: existing if path == python else "3.12")
+    commands: list[list[str]] = []
+    monkeypatch.setattr(tool, "_run", lambda command, env: commands.append(command))
+    assert tool.main(["install", "--root", str(root), "--bundle", str(PROJECT), "--uv", "uv",
+                      "--python", "py312", "--ffmpeg-dir", str(tmp_path), "--device", "cpu"]) == 0
+    # 旧版用 Python 3.11 建的环境整个删掉重建，版本相同则保留。
+    assert (commands[0][:2] == ["uv", "venv"]) is rebuilt
+    assert (root / ".venv" / "old-package").exists() is not rebuilt
+
+
 def test_failed_step_reports_error_and_leaves_no_state(tmp_path: Path, monkeypatch, capsys) -> None:
     tool = load_tool()
     monkeypatch.setattr(tool.select_sources, "select", lambda names: {})
@@ -117,7 +138,7 @@ def test_failed_step_reports_error_and_leaves_no_state(tmp_path: Path, monkeypat
     monkeypatch.setattr(tool, "_run", run)
     root = tmp_path / "worker"
     assert tool.main(["install", "--root", str(root), "--bundle", str(PROJECT), "--uv", "uv",
-                      "--python", "py311", "--ffmpeg-dir", str(tmp_path)]) == 1
+                      "--python", "py312", "--ffmpeg-dir", str(tmp_path)]) == 1
     assert events(capsys.readouterr().out)[-1]["code"] == "failed"
     assert not (root / "state.json").exists()
 

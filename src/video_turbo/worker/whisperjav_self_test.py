@@ -31,17 +31,23 @@ def check_ten_vad_runtime() -> None:
         ) from exc
 
 
-def check_linux_cuda_audio() -> None:
-    import io
-    import wave
-
+def check_cuda_runtime() -> None:
+    """确认装的是与 Jasna 相同的 CUDA 13.0 版 PyTorch，并且显卡能用。"""
     import torch
-    import torchaudio
 
     if torch.version.cuda != "13.0":
         raise RuntimeError(f"WhisperJAV 需要 PyTorch CUDA 13.0，实际为 {torch.version.cuda}。")
     torch.zeros(1, device="cuda")
     torch.cuda.synchronize()
+
+
+def check_linux_cuda_audio() -> None:
+    import io
+    import wave
+
+    import torchaudio
+
+    check_cuda_runtime()
     audio = io.BytesIO()
     with wave.open(audio, "wb") as writer:
         writer.setparams((1, 2, 16000, 0, "NONE", ""))

@@ -1,7 +1,7 @@
 //! 识别程序（Worker）的运行环境：主程序应用的“本机识别”和独立识别机应用共用。
 //!
 //! 安装包只带 uv 和识别程序的源码（worker-bundle），几 GB 的 Python 依赖、显卡运行库和模型在第一次开启时下载：
-//! 1. uv 把 Python 3.11 装到 `<root>/python`（官方源不通时换镜像）。
+//! 1. uv 把 Python 3.12 装到 `<root>/python`（官方源不通时换镜像）。
 //! 2. 用这个 Python 运行 `worker-bundle/tools/desktop_worker.py install`，由它选下载源、准备 Git、
 //!    建环境、按锁定版本装依赖和 WhisperJAV。进度以 `@@VT ` 开头的 JSON 行报告。
 //! 3. 版本号写在 `<root>/state.json`；安装包升级后版本不同，再装一次。
@@ -17,6 +17,8 @@ use crate::connection::Connection;
 use crate::process::{self, Cancel, Spec};
 
 pub(crate) const PROGRESS: &str = "@@VT ";
+/// 识别运行环境的 Python 版本，与 Jasna 一致。
+const PYTHON_VERSION: &str = "3.12";
 /// 官方源（GitHub）下载 Python 失败时依次尝试的镜像。
 const PYTHON_MIRRORS: &[&str] = &["https://registry.npmmirror.com/-/binary/python-build-standalone"];
 
@@ -180,7 +182,7 @@ impl WorkerEnv {
         Spec { program, args, cwd: Some(self.root.clone()), env, output: self.install_log() }
     }
 
-    /// 找到 uv 管理的 Python 3.11，没有就下载（官方源失败时换镜像）。
+    /// 找到 uv 管理的 Python 3.12，没有就下载（官方源失败时换镜像）。
     fn ensure_python(
         &self,
         cancel: &Cancel,
@@ -188,7 +190,8 @@ impl WorkerEnv {
     ) -> Result<PathBuf, InstallError> {
         let find = || -> Option<PathBuf> {
             let mut found = None;
-            let spec = self.spec(self.uv.clone(), vec!["python".into(), "find".into(), "3.11".into()], &[]);
+            let spec =
+                self.spec(self.uv.clone(), vec!["python".into(), "find".into(), PYTHON_VERSION.into()], &[]);
             let status = process::run_lines(&spec, |line| {
                 let path = PathBuf::from(line.trim());
                 if path.is_file() {
@@ -205,8 +208,11 @@ impl WorkerEnv {
         for mirror in std::iter::once(None).chain(PYTHON_MIRRORS.iter().map(|mirror| Some(*mirror))) {
             let extra: Vec<(&str, &str)> =
                 mirror.map(|m| vec![("UV_PYTHON_INSTALL_MIRROR", m)]).unwrap_or_default();
-            let spec =
-                self.spec(self.uv.clone(), vec!["python".into(), "install".into(), "3.11".into()], &extra);
+            let spec = self.spec(
+                self.uv.clone(),
+                vec!["python".into(), "install".into(), PYTHON_VERSION.into()],
+                &extra,
+            );
             match process::run_lines_cancellable(&spec, cancel, |line| on_event(Event::Log(line.to_string())))
             {
                 Ok(status) if status.success() => {
@@ -221,7 +227,9 @@ impl WorkerEnv {
                 }
             }
         }
-        Err(InstallError::Failed(format!("无法下载 Python 3.11，请检查网络后重试（{last_error}）。")))
+        Err(InstallError::Failed(format!(
+            "无法下载 Python {PYTHON_VERSION}，请检查网络后重试（{last_error}）。"
+        )))
     }
 
     /// 运行安装脚本的一个子命令，转发进度，返回脚本报告的错误。

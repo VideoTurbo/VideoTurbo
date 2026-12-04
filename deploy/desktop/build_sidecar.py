@@ -49,7 +49,7 @@ FFMPEG_FILES = {
 }
 
 
-# uv 0.13.6 的发布文件，按 SHA-256 校验。本机识别用它下载 Python 3.11 和安装依赖。
+# uv 0.13.6 的发布文件，按 SHA-256 校验。本机识别用它下载 Python 3.12 和安装依赖。
 UV_RELEASE = "https://github.com/astral-sh/uv/releases/download/0.13.6"
 UV_FILES = {
     "darwin-arm64": ("uv-aarch64-apple-darwin.tar.gz", "60fbd5c8a1ed681845eea28d9d622fcde03c51e91a43465b64a1e17db1ed3472"),
