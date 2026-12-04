@@ -1226,6 +1226,7 @@ def test_running_instance_deploy_stop_and_restart_api(client: TestClient, monkey
     ]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="服务控制脚本在 Linux 云主机上运行")
 def test_stop_and_restart_service_scripts(tmp_path: Path) -> None:
     import subprocess
 
