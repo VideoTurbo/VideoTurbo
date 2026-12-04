@@ -257,18 +257,8 @@ class TranslationConfig(ConfigBase):
     api_key: str | None = None
     reasoning_effort: Literal["none", "low", "medium", "high"] | None = None
     structured_output: bool = False
-    fallback_provider: TranslationProvider | None = None
-    fallback_base_url: str | None = None
-    fallback_project: str | None = None
-    fallback_location: str | None = None
-    fallback_model: str | None = None
-    fallback_api_key: str | None = None
-    fallback_reasoning_effort: Literal["none", "low", "medium", "high"] | None = None
-    fallback_structured_output: bool = False
     upstreams: list[TranslationUpstreamConfig] = Field(default_factory=list)
-    fallback_upstreams: list[TranslationUpstreamConfig] = Field(default_factory=list)
     max_upstream_attempts: int = Field(default=2, ge=1, le=8)
-    max_fallback_upstream_attempts: int = Field(default=2, ge=1, le=8)
     upstream_cooldown_seconds: int = Field(default=30, ge=1, le=600)
     batch_size: int = Field(default=16, ge=1, le=256)
     context_cues: int = Field(default=4, ge=0, le=64)
@@ -281,16 +271,14 @@ class TranslationConfig(ConfigBase):
     request_timeout_seconds: int = Field(default=90, ge=30, le=3600)
     checkpoint_every_batches: int = Field(default=3, ge=1, le=100)
     checkpoint_interval_seconds: int = Field(default=10, ge=1, le=600)
-    @field_validator("project", "location", "fallback_project", "fallback_location")
+    @field_validator("project", "location")
     @classmethod
     def validate_vertex_ids(cls, value: str | None) -> str | None:
         return _validate_vertex_id(value)
 
     @model_validator(mode="after")
     def validate_upstream_names(self) -> TranslationConfig:
-        names = [
-            upstream.name for upstream in [*self.upstreams, *self.fallback_upstreams]
-        ]
+        names = [upstream.name for upstream in self.upstreams]
         if len(names) != len(set(names)):
             raise ValueError(msg("config.duplicateUpstreams"))
         if self.provider == "vertex_ai" and (
@@ -298,11 +286,6 @@ class TranslationConfig(ConfigBase):
         ):
             self.base_url = vertex_ai_base_url(self.project, self.location)
         _validate_upstream_base_urls(self.upstreams, self.provider, "translation.upstreams")
-        _validate_upstream_base_urls(
-            self.fallback_upstreams,
-            self.fallback_provider or self.provider,
-            "translation.fallback_upstreams",
-        )
         return self
 
     @property
@@ -341,107 +324,6 @@ class TranslationConfig(ConfigBase):
                 and self.upstream_api_key(upstream)
             )
             for upstream in self.upstreams
-        )
-
-    @property
-    def fallback_ready(self) -> bool:
-        if self.fallback_upstreams:
-            return bool(
-                self.enabled
-                and self.provider
-                and any(
-                    _resolve_upstream_base_url(upstream, self._fallback_view())
-                    and (upstream.model or self.fallback_model)
-                    and self.fallback_upstream_api_key(upstream)
-                    for upstream in self.fallback_upstreams
-                )
-            )
-        return bool(
-            self.fallback_model
-            and self._fallback_base_url()
-            and (self.fallback_api_key or self.api_key)
-        )
-
-    def _fallback_base_url(self) -> str | None:
-        provider = self.fallback_provider or self.provider
-        if provider != "vertex_ai":
-            return self.fallback_base_url or self.base_url
-        if self.fallback_project:
-            return vertex_ai_base_url(
-                self.fallback_project, self.fallback_location or self.location
-            )
-        if self.fallback_base_url:
-            return self.fallback_base_url
-        if self.provider == "vertex_ai":
-            return self.base_url
-        return VERTEX_AI_DEFAULT_BASE_URL
-
-    def _fallback_view(self) -> TranslationConfig:
-        """兜底层级的 provider、项目和地址，供兜底节点继承。"""
-        return self.model_copy(
-            update={
-                "provider": self.fallback_provider or self.provider,
-                "project": self.fallback_project or self.project,
-                "location": self.fallback_location or self.location,
-                "base_url": self._fallback_base_url(),
-            }
-        )
-
-    def fallback_upstream_api_key(
-        self, upstream: TranslationUpstreamConfig
-    ) -> str | None:
-        if upstream.api_key:
-            return upstream.api_key
-        if upstream.api_key_env:
-            return None
-        return self.fallback_api_key or self.api_key
-
-    @property
-    def ready_fallback_upstream_count(self) -> int:
-        fallback_view = self._fallback_view()
-        return sum(
-            bool(
-                _resolve_upstream_base_url(upstream, fallback_view)
-                and (upstream.model or self.fallback_model)
-                and self.fallback_upstream_api_key(upstream)
-            )
-            for upstream in self.fallback_upstreams
-        )
-
-    def fallback_request_config(self) -> TranslationConfig | None:
-        if self.fallback_upstreams or not self.fallback_ready:
-            return None
-        return self.model_copy(
-            update={
-                "provider": self.fallback_provider or self.provider,
-                "project": self.fallback_project or self.project,
-                "location": self.fallback_location or self.location,
-                "base_url": self._fallback_base_url(),
-                "model": self.fallback_model,
-                "api_key": self.fallback_api_key or self.api_key,
-                "reasoning_effort": self.fallback_reasoning_effort,
-                "structured_output": self.fallback_structured_output,
-                "upstreams": [],
-                "fallback_upstreams": [],
-            }
-        )
-
-    def fallback_pool_config(self) -> TranslationConfig | None:
-        if not self.fallback_upstreams:
-            return None
-        return self.model_copy(
-            update={
-                "provider": self.fallback_provider or self.provider,
-                "project": self.fallback_project or self.project,
-                "location": self.fallback_location or self.location,
-                "base_url": self._fallback_base_url(),
-                "model": self.fallback_model,
-                "api_key": self.fallback_api_key or self.api_key,
-                "reasoning_effort": self.fallback_reasoning_effort,
-                "structured_output": self.fallback_structured_output,
-                "upstreams": self.fallback_upstreams,
-                "fallback_upstreams": [],
-            }
         )
 
 
@@ -552,10 +434,6 @@ class AppConfig(ConfigBase):
             upstream.name
             for upstream in self.translation.upstreams
             if not self.translation.upstream_api_key(upstream)
-        ] + [
-            upstream.name
-            for upstream in self.translation.fallback_upstreams
-            if not self.translation.fallback_upstream_api_key(upstream)
         ]
         if self.translation.ready and missing:
             warnings.append({"message": msg("config.warn.missingKey", models=list(missing)), "target": "translate"})

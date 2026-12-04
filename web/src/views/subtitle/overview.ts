@@ -39,7 +39,7 @@ export const warnings = computed(() => {
 export const translationLive = computed(() => {
   const tr = status.value?.translation
   if (!tr || !(tr.active_jobs > 0)) return ''
-  const all = [...(tr.upstreams || []), ...(tr.fallback_upstreams || [])]
+  const all = tr.upstreams || []
   const ready = all.filter((item) => item.configured && item.enabled)
   const sum = (key: 'active_requests' | 'concurrency') => ready.reduce((total, item) => total + (Number(item[key]) || 0), 0)
   const cooling = ready.filter((item) => item.cooldown_seconds > 0).map((item) => item.name)
@@ -49,7 +49,7 @@ export const translationLive = computed(() => {
     : ''
   return t('overview.translation.live', {
     active: tr.active_jobs, jobs: tr.job_concurrency, inflight: tr.inflight_requests, limit: tr.request_concurrency, requests: tr.request_count || 0,
-  }) + t('overview.translation.counts', { fallback: tr.fallback_count || 0, retries: tr.retry_count || 0 }) + nodes
+  }) + t('overview.translation.counts', { retries: tr.retry_count || 0 }) + nodes
 })
 
 /** 界面不提供暂停流水线的入口；流水线处于暂停时，提示条上可以继续。 */

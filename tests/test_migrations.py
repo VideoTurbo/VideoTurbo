@@ -131,3 +131,34 @@ def test_subtitle_upgrade_preserves_pass_setting(tmp_path, mode, ensemble, expec
         ("both", '["whisperjav"]', None), ("fw", "[]", None),
     ]
     conn.close()
+
+
+def test_v4_removes_fallback_nodes_and_their_states(tmp_path: Path) -> None:
+    conn = sqlite3.connect(tmp_path / "db.sqlite3")
+    for migration in migrations.MIGRATIONS[:3]:
+        migrations._apply(conn, migration)
+    conn.execute("PRAGMA user_version = 3")
+    nodes = [
+        {"id": "a", "name": "主力-1", "pool": "translation", "base_url": "https://a/v1", "model": "m", "api_key": "key-a"},
+        {"id": "b", "name": "备用-1", "pool": "fallback", "base_url": "https://b/v1", "model": "m", "api_key": "key-b"},
+        {"id": "c", "name": "主力-2", "base_url": "https://c/v1", "model": "m"},
+    ]
+    conn.executemany(
+        "INSERT INTO runtime_settings (key, value, updated_at) VALUES (?, ?, 'now')",
+        [
+            ("llm_settings", json.dumps({"nodes": nodes})),
+            ("translation_upstream_states", json.dumps({"主力-1": {"enabled": True}, "备用-1": {"enabled": False}})),
+        ],
+    )
+    conn.commit()
+
+    migrations.migrate(conn)
+
+    settings = json.loads(conn.execute("SELECT value FROM runtime_settings WHERE key = 'llm_settings'").fetchone()[0])
+    assert [node["name"] for node in settings["nodes"]] == ["主力-1", "主力-2"]
+    assert all("pool" not in node for node in settings["nodes"])
+    assert "key-b" not in json.dumps(settings)
+    states = json.loads(
+        conn.execute("SELECT value FROM runtime_settings WHERE key = 'translation_upstream_states'").fetchone()[0]
+    )
+    assert states == {"主力-1": {"enabled": True}}

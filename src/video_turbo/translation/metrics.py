@@ -25,7 +25,6 @@ class TranslationMetrics:
     inflight_requests: int = 0
     request_count: int = 0
     retry_count: int = 0
-    fallback_count: int = 0
     split_count: int = 0
     schema_fallback_count: int = 0
     checkpoint_write_count: int = 0
@@ -189,7 +188,6 @@ class TranslationMetrics:
             "max_concurrency": self.max_concurrency,
             "request_count": self.request_count,
             "retry_count": self.retry_count,
-            "fallback_count": self.fallback_count,
             "split_count": self.split_count,
             "schema_fallback_count": self.schema_fallback_count,
             "checkpoint_write_count": self.checkpoint_write_count,

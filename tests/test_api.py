@@ -48,9 +48,8 @@ def test_dashboard_lists_all_translation_nodes_and_can_enable_disabled_node(
 ) -> None:
     database = prepare_server(tmp_path, monkeypatch, worker_token="integration-token")
     nodes = [
-        LlmNode(name="节点-1", pool="translation", base_url="http://node-1/v1", api_key="token-1", model="gpt-test"),
-        LlmNode(name="节点-2", pool="translation", base_url="http://node-2/v1", model="gpt-test"),
-        LlmNode(name="DeepSeek-1", pool="fallback", base_url="http://deepseek-1/v1", api_key="fallback-token", model="deepseek-test"),
+        LlmNode(name="节点-1", base_url="http://node-1/v1", api_key="token-1", model="gpt-test"),
+        LlmNode(name="节点-2", base_url="http://node-2/v1", model="gpt-test"),
     ]
     database.set_runtime_json(LLM_KEY, LlmSettings(nodes=nodes).model_dump(mode="json"))
     database.set_translation_upstream_states(
@@ -64,10 +63,7 @@ def test_dashboard_lists_all_translation_nodes_and_can_enable_disabled_node(
         assert upstreams[0]["configured"] is True
         assert upstreams[0]["enabled"] is False
         assert upstreams[1]["configured"] is False
-        assert [item["name"] for item in translation["fallback_upstreams"]] == [
-            "DeepSeek-1"
-        ]
-        assert translation["fallback_upstreams"][0]["role"] == "fallback"
+        assert "fallback_upstreams" not in translation and "fallback_count" not in translation
         assert "review_upstreams" not in translation
 
         enabled = client.post("/api/translation/upstreams/节点-1/enable")
@@ -95,17 +91,12 @@ def test_dashboard_lists_all_translation_nodes_and_can_enable_disabled_node(
         app.state.orchestrator.translation_http_client = httpx.AsyncClient(
             transport=httpx.MockTransport(translation_probe_response)
         )
-        for name in ("节点-1", "DeepSeek-1"):
-            probe = client.post(f"/api/translation/upstreams/{name}/probe")
-            assert probe.status_code == 200
-            assert probe.json()["compatible"] is True
-        assert probed_urls == [
-            "http://node-1/v1/responses",
-            "http://deepseek-1/v1/responses",
-        ]
+        probe = client.post("/api/translation/upstreams/节点-1/probe")
+        assert probe.status_code == 200
+        assert probe.json()["compatible"] is True
+        assert probed_urls == ["http://node-1/v1/responses"]
         translation = client.get("/api/status").json()["translation"]
         assert translation["upstreams"][0]["last_probe_status"] == "compatible"
-        assert translation["fallback_upstreams"][0]["last_probe_status"] == "compatible"
         assert client.post("/api/translation/upstreams/节点-2/probe").status_code == 409
         fail_probe = True
         failed_probe = client.post("/api/translation/upstreams/节点-1/probe")

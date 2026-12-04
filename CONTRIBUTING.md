@@ -20,7 +20,7 @@ first.
 | `src/video_turbo/orchestrator/*_api.py` | HTTP routes, one module per area (`jobs_api`, `worker_api`, `compute_api`, `restore_api`, `settings_api`, …); keep them thin and put logic in the services (`processor.py`, `worker_service.py`, `*_service.py`) |
 | `src/video_turbo/orchestrator/context.py` | Typed `app_state(request)`, the worker-token check and shared constants |
 | `src/video_turbo/worker/` | Service on the GPU PC: speech recognition and video restoration |
-| `src/video_turbo/translation/` | Subtitle translation: `run.py` (batching, retries, fallback model, splitting), `api.py` (one `ApiFormat` per API type — add a subclass for a new provider), `pool.py`, `prompts.py`, `checkpoint.py` |
+| `src/video_turbo/translation/` | Subtitle translation: `run.py` (batching, retries, splitting), `api.py` (one `ApiFormat` per API type — add a subclass for a new provider), `pool.py`, `prompts.py`, `checkpoint.py` |
 | `src/video_turbo/plugins/`, `*/base.py` | Plugin system; each plugin type's `base.py` is the public plugin interface |
 | `src/video_turbo/database.py`, `*_store.py` | SQLite access: `Database` manages connections and combines one mixin per area (`job_store`, `media_store`, `worker_store`, `settings_store`, …); see `store_base.py`. All `runtime_settings` keys go through `settings_store` |
 | `src/video_turbo/migrations.py` | Database schema versions |

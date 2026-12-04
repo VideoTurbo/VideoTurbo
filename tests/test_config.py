@@ -22,8 +22,7 @@ def load_config(path: Path) -> AppConfig:
     config = AppConfig.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")) or {})
     translation = config.translation
     translation.api_key = os.getenv("API_KEY") or translation.api_key
-    translation.fallback_api_key = os.getenv("FALLBACK_API_KEY") or translation.fallback_api_key
-    for upstream in [*translation.upstreams, *translation.fallback_upstreams]:
+    for upstream in translation.upstreams:
         if upstream.api_key_env and os.getenv(upstream.api_key_env):
             upstream.api_key = os.getenv(upstream.api_key_env)
     apply_local_preview(config)
@@ -74,13 +73,9 @@ translation:
   model: model-1
   upstreams:
     - {{name: primary, base_url: http://primary/v1, api_key_env: NODE_KEY}}
-  fallback_model: model-2
-  fallback_upstreams:
-    - {{name: backup, base_url: http://backup/v1, api_key_env: BACKUP_KEY}}
 """.lstrip()
     path.write_text(original, encoding="utf-8")
     monkeypatch.setenv("NODE_KEY", "primary-token")
-    monkeypatch.setenv("BACKUP_KEY", "backup-token")
     monkeypatch.setenv("VIDEO_TURBO_LOCAL_PREVIEW", "1")
 
     preview = load_config(path)
@@ -90,7 +85,6 @@ translation:
     assert preview.scan.enabled is False
     assert preview.scan.manual_scan_enabled is False
     assert preview.translation.upstreams[0].api_key == "primary-token"
-    assert preview.translation.fallback_upstreams[0].api_key == "backup-token"
     assert path.read_text(encoding="utf-8") == original
 
     monkeypatch.delenv("VIDEO_TURBO_LOCAL_PREVIEW")
@@ -137,35 +131,6 @@ def test_worker_instance_environment_overrides_name_and_shares_default_cache(
 
     assert config.name == "gpu-3f2a9c1d-02"
     assert config.cache_dir == tmp_path.parent / "cache"
-
-
-def test_translation_fallback_can_inherit_gateway_and_override_api_key(
-    tmp_path: Path, monkeypatch
-) -> None:
-    path = tmp_path / "config.yaml"
-    path.write_text(
-        """
-translation:
-  base_url: http://gateway/v1
-  model: grok-4.5
-  fallback_model: deepseek-v4-flash-0731
-  fallback_thinking_mode: disabled
-""".lstrip(),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("API_KEY", "primary-token")
-    monkeypatch.setenv("FALLBACK_API_KEY", "fallback-token")
-
-    app_config = load_config(path)
-    config = app_config.translation
-    fallback = config.fallback_request_config()
-
-    assert config.ready is True
-    assert config.fallback_ready is True
-    assert fallback is not None
-    assert fallback.base_url == "http://gateway/v1"
-    assert fallback.model == "deepseek-v4-flash-0731"
-    assert fallback.api_key == "fallback-token"
 
 
 def test_translation_upstreams_load_independent_api_keys_from_environment(
@@ -228,43 +193,6 @@ translation:
         "responses",
         "chat_completions",
     ]
-
-
-def test_fallback_upstreams_load_independent_keys_and_inherit_fallback_model(
-    tmp_path: Path, monkeypatch
-) -> None:
-    path = tmp_path / "config.yaml"
-    path.write_text(
-        """
-translation:
-  fallback_model: deepseek-v4-flash
-  fallback_upstreams:
-    - name: deepseek-1
-      base_url: http://deepseek-1/v1
-      api_key_env: FALLBACK_API_KEY
-    - name: deepseek-2
-      base_url: http://deepseek-2/v1
-      api_key_env: FALLBACK_API_KEY_2
-  max_fallback_upstream_attempts: 2
-""".lstrip(),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("FALLBACK_API_KEY", "fallback-token-1")
-    monkeypatch.setenv("FALLBACK_API_KEY_2", "fallback-token-2")
-
-    config = load_config(path).translation
-    pool_config = config.fallback_pool_config()
-
-    assert config.fallback_ready is True
-    assert config.ready_fallback_upstream_count == 2
-    assert [item.api_key for item in config.fallback_upstreams] == [
-        "fallback-token-1",
-        "fallback-token-2",
-    ]
-    assert pool_config is not None
-    assert pool_config.model == "deepseek-v4-flash"
-    assert pool_config.upstreams == config.fallback_upstreams
-    assert config.fallback_request_config() is None
 
 
 def test_machine_id_comes_from_gpu_uuid_and_instances_share_machine(monkeypatch) -> None:

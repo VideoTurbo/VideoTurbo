@@ -2,7 +2,7 @@
 // 翻译节点的添加 / 编辑表单。
 import { NButton, NInput, NInputNumber, NModal, NSelect } from 'naive-ui'
 import { computed, reactive, ref, watch } from 'vue'
-import { api, errorMessage, type NodeAuth, type NodePayload, type NodePool, type NodeProtocol } from '@/api'
+import { api, errorMessage, type NodeAuth, type NodePayload, type NodeProtocol } from '@/api'
 import AppIcon from '@/components/AppIcon.vue'
 import FormField from '@/components/FormField.vue'
 import SwitchRow from '@/components/SwitchRow.vue'
@@ -16,7 +16,6 @@ import { t } from '@/i18n'
 const target = defineModel<NodeEditorTarget | null>({ required: true })
 const emit = defineEmits<{ saved: [] }>()
 
-const poolOptions = [{ value: 'translation', label: t('llm.pool.translation') }, { value: 'fallback', label: t('llm.pool.fallback') }]
 const protocolOptions = [
   { value: 'openai_responses', label: 'OpenAI Responses' }, { value: 'openai_chat', label: 'OpenAI Chat Completions' }, { value: 'vertex_ai', label: 'Vertex AI' },
 ]
@@ -24,7 +23,7 @@ const authOptions = [{ value: 'api_key', label: 'API Key' }, { value: 'service_a
 const effortOptions = [{ value: '', label: t('llm.editor.default') }, ...['none', 'low', 'medium', 'high'].map((value) => ({ value, label: value }))]
 
 const form = reactive({
-  name: '', pool: 'translation' as NodePool, protocol: 'openai_responses' as NodeProtocol, auth: 'api_key' as NodeAuth,
+  name: '', protocol: 'openai_responses' as NodeProtocol, auth: 'api_key' as NodeAuth,
   baseUrl: '', vertexUrl: '', project: '', location: 'global', key: '', model: '', concurrency: 2 as number | null, effort: '', enabled: true,
 })
 /** 刚选择的服务账号 JSON 文件。 */
@@ -129,7 +128,6 @@ watch(target, (next) => {
   const isVertex = base?.protocol === 'vertex_ai'
   Object.assign(form, {
     name: 'node' in next ? next.node.name : base ? t('llm.editor.copyName', { name: base.name }) : '',
-    pool: 'node' in next ? next.node.pool : next.pool,
     protocol: base?.protocol || 'openai_responses', auth: isVertex ? base?.auth || 'api_key' : 'api_key',
     baseUrl: isVertex ? '' : base?.base_url || '', vertexUrl: isVertex ? base?.base_url || '' : '',
     project: base?.project || '', location: base?.location || 'global', key: '', model: base?.model || '',
@@ -152,7 +150,7 @@ async function afterChange(message: string): Promise<void> {
 
 async function save(): Promise<void> {
   const payload: NodePayload = {
-    name: form.name.trim(), pool: form.pool, ...connection.value, api_key: typedKey.value || null,
+    name: form.name.trim(), ...connection.value, api_key: typedKey.value || null,
     copy_key_from: editing.value ? null : keySource.value?.id ?? null,
     model: (form.model || '').trim(), concurrency: Number(form.concurrency), reasoning_effort: form.effort || null, enabled: form.enabled,
   }
@@ -191,10 +189,7 @@ const ready = computed(() => !!config.value)
 
 <template>
   <NModal :show="target !== null && ready" preset="card" class="modal-card" :title="editing ? t('llm.editor.editTitle', { name: editing.name }) : t('llm.add')" @update:show="close">
-    <div class="field-row">
-      <FormField :label="t('compute.providers.name')" required><NInput v-model:value="form.name" maxlength="60" :placeholder="t('llm.editor.namePlaceholder')" /></FormField>
-      <FormField :label="t('llm.editor.pool')" :tip="t('llm.editor.poolHelp')"><NSelect v-model:value="form.pool" :options="poolOptions" /></FormField>
-    </div>
+    <FormField :label="t('compute.providers.name')" required><NInput v-model:value="form.name" maxlength="60" :placeholder="t('llm.editor.namePlaceholder')" /></FormField>
     <FormField :label="t('llm.editor.protocol')" :tip="t('llm.editor.protocolHelp')">
       <NSelect v-model:value="form.protocol" :options="protocolOptions" />
     </FormField>

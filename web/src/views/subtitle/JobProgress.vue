@@ -23,7 +23,7 @@ const translationTip = computed(() => {
   const tokens = (Number(p.prompt_tokens) || 0) + (Number(p.completion_tokens) || 0)
   return [
     t('jobs.progress.requests', { inflight: p.inflight_requests, limit: p.max_concurrency, seconds: p.average_request_seconds || 0 }),
-    t('jobs.progress.usage', { tokens, requests: p.request_count, fallback: p.fallback_count || 0, retries: p.retry_count, splits: p.split_count }),
+    t('jobs.progress.usage', { tokens, requests: p.request_count, retries: p.retry_count, splits: p.split_count }),
     t('jobs.progress.tokenNote'),
     ...details.value,
   ].join('\n')
@@ -56,7 +56,7 @@ const error = computed(() => (!asr.value && translation.value ? translation.valu
     </div>
     <ProgressBar :percent="translation.progress_percent" />
     <div class="info-sub">
-      <span>{{ t('jobs.progress.translationLive', { remaining: eta(translation.eta_seconds), inflight: translation.inflight_requests, limit: translation.max_concurrency }) }}{{ translation.fallback_count ? t('jobs.progress.fallback', { count: translation.fallback_count }) : '' }}</span>
+      <span>{{ t('jobs.progress.translationLive', { remaining: eta(translation.eta_seconds), inflight: translation.inflight_requests, limit: translation.max_concurrency }) }}</span>
       <NTooltip>
         <template #trigger><span class="info-tip" tabindex="0"><AppIcon name="info" /></span></template>
         <div class="tip-text">{{ translationTip }}</div>

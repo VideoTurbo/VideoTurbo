@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -247,7 +248,45 @@ UPDATE workers SET supported_asr_modes_json = (
 UPDATE workers SET asr_mode = NULL WHERE asr_mode = 'faster_whisper';
 """
 
-MIGRATIONS: tuple[Migration, ...] = (V1, V2_SKIPPED_NOTE, V3_WHISPERJAV)
+def v4_remove_fallback_models(conn: sqlite3.Connection) -> None:
+    """取消备用模型：删除备用池的节点（连同 Key）和它们的运行状态，其余节点去掉 pool 字段。"""
+    row = conn.execute("SELECT value FROM runtime_settings WHERE key = 'llm_settings'").fetchone()
+    try:
+        settings = json.loads(row[0]) if row else None
+    except ValueError:
+        settings = None
+    if not isinstance(settings, dict) or not isinstance(settings.get("nodes"), list):
+        return
+    kept: list = []
+    removed: set[str] = set()
+    for node in settings["nodes"]:
+        if isinstance(node, dict) and node.get("pool") == "fallback":
+            removed.add(str(node.get("name")))
+            continue
+        if isinstance(node, dict):
+            node.pop("pool", None)
+        kept.append(node)
+    settings["nodes"] = kept
+    conn.execute(
+        "UPDATE runtime_settings SET value = ? WHERE key = 'llm_settings'",
+        (json.dumps(settings, ensure_ascii=False),),
+    )
+    row = conn.execute(
+        "SELECT value FROM runtime_settings WHERE key = 'translation_upstream_states'"
+    ).fetchone()
+    try:
+        states = json.loads(row[0]) if row else None
+    except ValueError:
+        states = None
+    if removed and isinstance(states, dict):
+        states = {name: state for name, state in states.items() if name not in removed}
+        conn.execute(
+            "UPDATE runtime_settings SET value = ? WHERE key = 'translation_upstream_states'",
+            (json.dumps(states, ensure_ascii=False),),
+        )
+
+
+MIGRATIONS: tuple[Migration, ...] = (V1, V2_SKIPPED_NOTE, V3_WHISPERJAV, v4_remove_fallback_models)
 
 SCHEMA_VERSION = len(MIGRATIONS)
 

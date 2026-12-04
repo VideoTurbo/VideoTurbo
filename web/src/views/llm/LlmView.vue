@@ -1,8 +1,8 @@
 <script setup lang="ts">
-// 大模型：翻译主池与兜底池的节点，以及每个节点的实时调度状态。
+// 大模型：翻译节点池里的节点，以及每个节点的实时调度状态。
 import { NButton, NModal, NSwitch } from 'naive-ui'
 import { computed, onActivated, reactive, ref } from 'vue'
-import { api, type LlmNode, type NodePool, type Upstream } from '@/api'
+import { api, type LlmNode, type Upstream } from '@/api'
 import AppIcon from '@/components/AppIcon.vue'
 import { toast } from '@/lib/feedback'
 import { duration, fullDate } from '@/lib/format'
@@ -13,10 +13,6 @@ import NodeEditorDialog from './NodeEditorDialog.vue'
 import type { NodeEditorTarget } from './types'
 import { t } from '@/i18n'
 
-const pools: { id: NodePool; role: 'primary' | 'fallback'; name: string; hint: string; empty: string }[] = [
-  { id: 'translation', role: 'primary', name: t('llm.pool.translation'), hint: t('llm.pool.translationHelp'), empty: t('llm.pool.translationEmpty') },
-  { id: 'fallback', role: 'fallback', name: t('llm.pool.fallback'), hint: t('llm.pool.fallbackHelp'), empty: t('llm.pool.fallbackEmpty') },
-]
 type NodeErrors = { probeError: string | null; lastError: string | null }
 
 function nodeErrors(runtime: Upstream | undefined): NodeErrors | null {
@@ -27,11 +23,7 @@ function nodeErrors(runtime: Upstream | undefined): NodeErrors | null {
 
 const nodes = computed(() => config.value?.llm.nodes || [])
 /** 节点的运行状态，来自每 5 秒一次的状态轮询。 */
-const upstreams = computed<Upstream[]>(() => {
-  const translation = status.value?.translation
-  return [...(translation?.upstreams || []), ...(translation?.fallback_upstreams || [])]
-})
-const roleOf = (upstream: Upstream) => upstream.role || 'primary'
+const upstreams = computed<Upstream[]>(() => status.value?.translation?.upstreams || [])
 const usable = (upstream: Upstream) => upstream.configured && upstream.enabled
 const sum = (list: Upstream[], key: 'active_requests' | 'concurrency') => list.reduce((total, item) => total + (Number(item[key]) || 0), 0)
 
@@ -39,18 +31,20 @@ const hint = computed(() => (nodes.value.length
   ? t('llm.summary', { count: nodes.value.length, usable: upstreams.value.filter(usable).length })
   : t('llm.empty')))
 
-const poolViews = computed(() => pools.map((pool) => {
-  const list = nodes.value.filter((node) => node.pool === pool.id)
-  const ready = upstreams.value.filter((item) => roleOf(item) === pool.role && usable(item))
+const pool = computed(() => {
+  const list = nodes.value
+  const ready = upstreams.value.filter(usable)
   return {
-    ...pool,
+    name: t('llm.pool.translation'),
+    hint: t('llm.pool.translationHelp'),
+    empty: t('llm.pool.translationEmpty'),
     stats: list.length ? t('llm.poolSummary', { usable: ready.length, total: list.length, active: sum(ready, 'active_requests'), limit: sum(ready, 'concurrency') }) : '',
     nodes: list.map((node) => {
-      const runtime = upstreams.value.find((item) => item.name === node.name && roleOf(item) === pool.role)
+      const runtime = upstreams.value.find((item) => item.name === node.name)
       return { node, runtime, errors: nodeErrors(runtime) }
     }),
   }
-}))
+})
 
 function nodeState(node: LlmNode, runtime: Upstream | undefined): { text: string; tone: Tone } {
   if (!node.key_configured || (runtime && !runtime.configured)) return { text: t('llm.state.noKey'), tone: 'bad' }
@@ -90,7 +84,7 @@ const canProbe = (runtime: Upstream | undefined) => !!runtime && usable(runtime)
 async function toggleNode(node: LlmNode, enabled: boolean): Promise<void> {
   try {
     await api.updateNode(node.id, {
-      name: node.name, pool: node.pool, protocol: node.protocol, base_url: node.base_url, auth: node.auth, project: node.project,
+      name: node.name, protocol: node.protocol, base_url: node.base_url, auth: node.auth, project: node.project,
       location: node.location, api_key: null, model: node.model, concurrency: node.concurrency, reasoning_effort: node.reasoning_effort, enabled,
     })
     toast.ok(t('llm.toggled', { name: node.name, state: enabled ? t('llm.toggle.on') : t('llm.toggle.off') }))
@@ -131,19 +125,19 @@ async function probe(name: string): Promise<void> {
     <div class="page-head">
       <div class="page-title"><h2>{{ t('llm.title') }}</h2><p class="page-sub">{{ hint }}</p></div>
       <div class="page-actions">
-        <NButton type="primary" @click="editor = { pool: 'translation' }"><template #icon><AppIcon name="plus" /></template>{{ t('llm.add') }}</NButton>
+        <NButton type="primary" @click="editor = {}"><template #icon><AppIcon name="plus" /></template>{{ t('llm.add') }}</NButton>
       </div>
     </div>
 
     <section class="card">
       <div v-if="!config" class="empty">{{ t('llm.loading') }}</div>
       <div v-else class="llm-pools">
-        <div v-for="pool in poolViews" :key="pool.id" class="pool">
+        <div class="pool">
           <div class="pool-head">
             <div><b>{{ pool.name }}</b><span class="pool-hint">{{ pool.hint }}</span></div>
             <span class="pool-tools">
               <span v-if="pool.stats" class="muted num">{{ pool.stats }}</span>
-              <NButton size="small" quaternary @click="editor = { pool: pool.id }"><template #icon><AppIcon name="plus" /></template>{{ t('llm.addShort') }}</NButton>
+              <NButton size="small" quaternary @click="editor = {}"><template #icon><AppIcon name="plus" /></template>{{ t('llm.addShort') }}</NButton>
             </span>
           </div>
           <div v-if="!pool.nodes.length" class="pool-empty">{{ pool.empty }}</div>

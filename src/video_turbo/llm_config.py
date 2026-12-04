@@ -1,6 +1,6 @@
 """控制台管理的翻译节点。
 
-一个节点就是一个完整的接口：协议、地址、一个 API Key 和模型，归入「翻译主池 / 翻译兜底池」之一。
+一个节点就是一个完整的接口：协议、地址、一个 API Key 和模型。所有已启用的节点组成翻译节点池。
 同一网站有多个 Key 时，添加多个节点即可。
 
 运行时每个已启用的节点对应一个 TranslationUpstreamConfig，沿用最少占用调度、冷却和连续失败熔断逻辑。
@@ -24,7 +24,6 @@ from .i18n import msg
 from .vertex_auth import VertexAuthError, is_service_account, parse_service_account
 
 LlmProtocol = Literal["openai_responses", "openai_chat", "vertex_ai"]
-LlmPool = Literal["translation", "fallback"]
 # 仅 Vertex AI：api_key 字段存 API Key，或整份服务账号 JSON 文本。
 VertexAuth = Literal["api_key", "service_account"]
 ReasoningEffort = Literal["none", "low", "medium", "high"]
@@ -34,7 +33,6 @@ PROTOCOL_LABELS = {
     "openai_chat": "OpenAI Chat Completions",
     "vertex_ai": "Vertex AI",
 }
-POOL_LABELS = {"translation": msg("llm.pool.translation"), "fallback": msg("llm.pool.fallback")}
 
 
 def new_id() -> str:
@@ -54,7 +52,6 @@ class _Base(BaseModel):
 class LlmNode(_Base):
     id: str = Field(default_factory=new_id)
     name: str = Field(min_length=1, max_length=60)
-    pool: LlmPool = "translation"
     protocol: LlmProtocol = "openai_responses"
     # OpenAI 兼容协议必填；Vertex AI 可留空，按 project/location 或 express mode 地址请求。
     base_url: str | None = None
@@ -169,7 +166,7 @@ class LlmSettings(_Base):
         node_ids = [node.id for node in self.nodes]
         if len(node_ids) != len(set(node_ids)):
             raise ValueError(msg("llm.duplicateId"))
-        # 翻译主池与兜底池共用一套节点状态，节点名在两个池之间也不能重复。
+        # 节点状态按名称保存，节点名不能重复。
         names: set[str] = set()
         for node in self.nodes:
             if node.name in names:
@@ -184,11 +181,11 @@ class LlmSettings(_Base):
         return {"nodes": [node.public() for node in self.nodes]}
 
 
-def pool_upstreams(llm: LlmSettings, pool: LlmPool) -> list[TranslationUpstreamConfig]:
-    """把一个节点池里已启用的节点转换为运行时节点配置。"""
+def pool_upstreams(llm: LlmSettings) -> list[TranslationUpstreamConfig]:
+    """把已启用的节点转换为运行时节点配置。"""
     upstreams: list[TranslationUpstreamConfig] = []
     for node in llm.nodes:
-        if node.pool != pool or not node.enabled:
+        if not node.enabled:
             continue
         fields = {
             "name": node.name,
@@ -216,16 +213,11 @@ TRANSLATION_TUNING_FIELDS = (
 
 def build_translation_config(llm: LlmSettings, tuning: dict) -> dict:
     """生成 translation 段：节点全部来自数据库。"""
-    upstreams = pool_upstreams(llm, "translation")
-    fallback_upstreams = pool_upstreams(llm, "fallback")
+    upstreams = pool_upstreams(llm)
     return {
         **{key: value for key, value in tuning.items() if key in TRANSLATION_TUNING_FIELDS},
-        # 总并发不单独设置：等于节点池各节点并发之和（主池、兜底池取较大者）。
-        "concurrency": max(
-            sum(item.concurrency for item in upstreams),
-            sum(item.concurrency for item in fallback_upstreams),
-            1,
-        ),
+        # 总并发不单独设置：等于节点池各节点并发之和。
+        "concurrency": max(sum(item.concurrency for item in upstreams), 1),
         "provider": "openai_compatible",
         # 节点池模式下的上级地址、模型和 Key 只作为继承来源；全部留空，避免与节点混淆，
         # 也让翻译检查点不随节点增删而失效。
@@ -233,6 +225,5 @@ def build_translation_config(llm: LlmSettings, tuning: dict) -> dict:
         "model": None,
         "api_key": None,
         "upstreams": [item.model_dump(exclude_unset=True) for item in upstreams],
-        "fallback_upstreams": [item.model_dump(exclude_unset=True) for item in fallback_upstreams],
     }
 

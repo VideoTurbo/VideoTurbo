@@ -149,156 +149,7 @@ def test_grok_payload_uses_low_reasoning_and_strict_schema() -> None:
     assert schema["properties"]["translations"]["items"]["properties"]["cue_id"]["enum"] == [1, 2]
 
 
-def test_primary_failure_uses_fallback_on_the_same_batch() -> None:
-    calls: list[tuple[str, list[int]]] = []
-
-    class FakeResponse:
-        status_code = 200
-        text = ""
-
-        def __init__(self, items: list[dict]) -> None:
-            self.items = items
-
-        def json(self) -> dict:
-            return {
-                "choices": [
-                    {
-                        "finish_reason": "stop",
-                        "message": {
-                            "content": json.dumps(
-                                {"translations": self.items}, ensure_ascii=False
-                            )
-                        },
-                    }
-                ]
-            }
-
-    class FakeClient:
-        async def post(self, _endpoint, *, headers, json) -> FakeResponse:
-            prompt = json["input"]
-            ids = json_module.loads(re.search(r"target_cue_ids=(\[[^\n]+\])", prompt)[1])
-            calls.append((json["model"], ids))
-            if json["model"] == "grok-4.5":
-                return FakeResponse([{"cue_id": ids[0], "text": ""}])
-            return FakeResponse(
-                [{"cue_id": cue_id, "text": f"译文{cue_id}"} for cue_id in ids]
-            )
-
-    json_module = json
-    cues = [
-        Cue(cue_id=index, start=index - 1, end=index, source=f"日文{index}")
-        for index in range(1, 5)
-    ]
-    config = TranslationConfig(
-        api_key="token",
-        base_url="http://grok/v1",
-        model="grok-4.5",
-        thinking_mode=None,
-        fallback_base_url="http://deepseek/v1",
-        fallback_model="deepseek-v4-flash-0731",
-        fallback_thinking_mode="disabled",
-        batch_size=4,
-        max_retries=0,
-    )
-    metrics = TranslationMetrics(len(cues), 1)
-
-    translated = asyncio.run(
-        translate_cues(cues, config, http_client=FakeClient(), metrics=metrics)
-    )
-
-    assert [cue.target for cue in translated] == ["译文1", "译文2", "译文3", "译文4"]
-    assert calls == [
-        ("grok-4.5", [1, 2, 3, 4]),
-        ("deepseek-v4-flash-0731", [1, 2, 3, 4]),
-    ]
-    assert metrics.fallback_count == 1
-    assert metrics.split_count == 0
-    assert metrics.last_model == "deepseek-v4-flash-0731"
-    assert metrics.model_usage() == {
-        "total_cues": 4,
-        "model_cue_counts": {"deepseek-v4-flash-0731": 4},
-        "provider_cue_counts": {"deepseek": 4},
-        "provider_percentages": {"deepseek": 100.0},
-        "upstream_cue_counts": {"fallback": 4},
-        "upstream_percentages": {"fallback": 100.0},
-        "upstream_failure_counts": {"primary": 1},
-    }
-
-
-def test_fallback_failure_splits_and_returns_to_primary_model() -> None:
-    calls: list[tuple[str, list[int]]] = []
-
-    class FakeResponse:
-        status_code = 200
-        text = ""
-
-        def __init__(self, items: list[dict]) -> None:
-            self.items = items
-
-        def json(self) -> dict:
-            return {
-                "choices": [
-                    {
-                        "finish_reason": "stop",
-                        "message": {
-                            "content": json.dumps(
-                                {"translations": self.items}, ensure_ascii=False
-                            )
-                        },
-                    }
-                ]
-            }
-
-    class FakeClient:
-        async def post(self, _endpoint, *, headers, json) -> FakeResponse:
-            prompt = json["input"]
-            ids = json_module.loads(re.search(r"target_cue_ids=(\[[^\n]+\])", prompt)[1])
-            calls.append((json["model"], ids))
-            if len(ids) == 4:
-                return FakeResponse([{"cue_id": ids[0], "text": ""}])
-            return FakeResponse(
-                [{"cue_id": cue_id, "text": f"译文{cue_id}"} for cue_id in ids]
-            )
-
-    json_module = json
-    cues = [
-        Cue(cue_id=index, start=index - 1, end=index, source=f"日文{index}")
-        for index in range(1, 5)
-    ]
-    config = TranslationConfig(
-        api_key="token",
-        base_url="http://grok/v1",
-        model="grok-4.5",
-        thinking_mode=None,
-        fallback_base_url="http://deepseek/v1",
-        fallback_model="deepseek-v4-flash-0731",
-        fallback_thinking_mode="disabled",
-        batch_size=4,
-        concurrency=2,
-        max_retries=0,
-    )
-    metrics = TranslationMetrics(len(cues), 2)
-
-    translated = asyncio.run(
-        translate_cues(cues, config, http_client=FakeClient(), metrics=metrics)
-    )
-
-    assert [cue.target for cue in translated] == ["译文1", "译文2", "译文3", "译文4"]
-    assert calls[:2] == [
-        ("grok-4.5", [1, 2, 3, 4]),
-        ("deepseek-v4-flash-0731", [1, 2, 3, 4]),
-    ]
-    assert sorted(calls[2:]) == [
-        ("grok-4.5", [1, 2]),
-        ("grok-4.5", [3, 4]),
-    ]
-    assert metrics.fallback_count == 1
-    assert metrics.split_count == 1
-    assert metrics.model_usage()["provider_cue_counts"] == {"grok": 4}
-    assert metrics.model_usage()["provider_percentages"] == {"grok": 100.0}
-
-
-def test_translation_metrics_report_grok_and_deepseek_cue_percentages() -> None:
+def test_translation_metrics_report_model_cue_percentages() -> None:
     class FakeResponse:
         status_code = 200
         text = ""
@@ -340,9 +191,6 @@ def test_translation_metrics_report_grok_and_deepseek_cue_percentages() -> None:
         base_url="http://grok/v1",
         model="grok-4.5",
         thinking_mode=None,
-        fallback_base_url="http://deepseek/v1",
-        fallback_model="deepseek-v4-flash-0731",
-        fallback_thinking_mode="disabled",
         batch_size=2,
         concurrency=1,
         max_retries=0,
@@ -353,98 +201,17 @@ def test_translation_metrics_report_grok_and_deepseek_cue_percentages() -> None:
 
     assert metrics.model_usage() == {
         "total_cues": 4,
-        "model_cue_counts": {"deepseek-v4-flash-0731": 2, "grok-4.5": 2},
-        "provider_cue_counts": {"grok": 2, "deepseek": 2},
-        "provider_percentages": {"grok": 50.0, "deepseek": 50.0},
-        "upstream_cue_counts": {"fallback": 2, "primary": 2},
-        "upstream_percentages": {"fallback": 50.0, "primary": 50.0},
+        "model_cue_counts": {"grok-4.5": 4},
+        "provider_cue_counts": {"grok": 4},
+        "provider_percentages": {"grok": 100.0},
+        "upstream_cue_counts": {"primary": 4},
+        "upstream_percentages": {"primary": 100.0},
+        # 第 3-4 条整批失败一次，拆成单条后仍由同一个模型译完。
         "upstream_failure_counts": {"primary": 1},
     }
 
 
-def test_two_grok_upstream_failures_switch_directly_to_deepseek(caplog) -> None:
-    calls: list[str] = []
-
-    class FakeResponse:
-        text = ""
-
-        def __init__(self, status_code: int, items: list[dict] | None = None) -> None:
-            self.status_code = status_code
-            self.items = items or []
-
-        def json(self) -> dict:
-            if self.status_code == 429:
-                return {"error": {"code": "concurrency_limit_exceeded"}}
-            return {
-                "choices": [
-                    {
-                        "finish_reason": "stop",
-                        "message": {
-                            "content": json.dumps(
-                                {"translations": self.items}, ensure_ascii=False
-                            )
-                        },
-                    }
-                ]
-            }
-
-    class FakeClient:
-        async def post(self, endpoint, *, headers, json) -> FakeResponse:
-            calls.append(endpoint)
-            prompt = json["input"]
-            ids = json_module.loads(re.search(r"target_cue_ids=(\[[^\n]+\])", prompt)[1])
-            if endpoint.startswith(("http://grok-1/", "http://grok-2/")):
-                return FakeResponse(429)
-            return FakeResponse(
-                200, [{"cue_id": cue_id, "text": f"译文{cue_id}"} for cue_id in ids]
-            )
-
-    json_module = json
-    cue = Cue(cue_id=1, start=0, end=1, source="日文")
-    config = TranslationConfig(
-        api_key=None,
-        model="grok-4.5",
-        thinking_mode=None,
-        upstreams=[
-            {
-                "name": f"grok-{index}",
-                "base_url": f"http://grok-{index}/v1",
-                "api_key": f"token-{index}",
-                "concurrency": 2,
-            }
-            for index in range(1, 5)
-        ],
-        max_upstream_attempts=2,
-        fallback_base_url="http://deepseek/v1",
-        fallback_model="deepseek-v4-flash-0731",
-        fallback_api_key="deepseek-token",
-        fallback_thinking_mode="disabled",
-        max_retries=0,
-    )
-    metrics = TranslationMetrics(1, 1)
-
-    translated = asyncio.run(
-        translate_cues([cue], config, http_client=FakeClient(), metrics=metrics)
-    )
-
-    assert render(translated[0].target) == "译文1"
-    assert calls == [
-        "http://grok-1/v1/responses",
-        "http://grok-2/v1/responses",
-        "http://deepseek/v1/responses",
-    ]
-    assert metrics.fallback_count == 1
-    assert metrics.model_usage()["provider_cue_counts"] == {"deepseek": 1}
-    assert metrics.model_usage()["upstream_cue_counts"] == {"fallback": 1}
-    assert metrics.model_usage()["upstream_failure_counts"] == {
-        "grok-1": 1,
-        "grok-2": 1,
-    }
-    assert "grok-1：请求太多" in render(caplog.text)
-    assert "grok-2：请求太多" in render(caplog.text)
-
-
-def test_fallback_is_not_used_when_no_primary_upstream_is_available() -> None:
+def test_no_request_is_sent_when_no_upstream_is_available() -> None:
     calls: list[str] = []
 
     class FakeClient:
@@ -462,9 +229,6 @@ def test_fallback_is_not_used_when_no_primary_upstream_is_available() -> None:
                 "api_key": "primary-token",
             }
         ],
-        fallback_base_url="http://deepseek/v1",
-        fallback_model="deepseek-v4-flash",
-        fallback_api_key="fallback-token",
     )
     pool = TranslationUpstreamPool(
         config,
@@ -474,7 +238,7 @@ def test_fallback_is_not_used_when_no_primary_upstream_is_available() -> None:
     )
     metrics = TranslationMetrics(1, 1)
 
-    with raises_rendered(TranslationError, "备用模型不会顶替主力模型"):
+    with raises_rendered(TranslationError, "翻译模型当前全部不可用"):
         asyncio.run(
             translate_cues(
                 [Cue(cue_id=1, start=0, end=1, source="日文")],
@@ -487,10 +251,9 @@ def test_fallback_is_not_used_when_no_primary_upstream_is_available() -> None:
 
     assert calls == []
     assert metrics.request_count == 0
-    assert metrics.fallback_count == 0
 
 
-def test_fallback_is_not_used_after_last_primary_upstream_fails() -> None:
+def test_translation_stops_after_last_upstream_fails() -> None:
     calls: list[str] = []
 
     class FakeResponse:
@@ -515,13 +278,10 @@ def test_fallback_is_not_used_after_last_primary_upstream_fails() -> None:
                 "api_key": "primary-token",
             }
         ],
-        fallback_base_url="http://deepseek/v1",
-        fallback_model="deepseek-v4-flash",
-        fallback_api_key="fallback-token",
     )
     metrics = TranslationMetrics(1, 1)
 
-    with raises_rendered(TranslationError, "备用模型不会顶替主力模型"):
+    with raises_rendered(TranslationError, "翻译模型当前全部不可用"):
         asyncio.run(
             translate_cues(
                 [Cue(cue_id=1, start=0, end=1, source="日文")],
@@ -533,104 +293,6 @@ def test_fallback_is_not_used_after_last_primary_upstream_fails() -> None:
 
     assert calls == ["http://primary-1/v1/responses"]
     assert metrics.request_count == 1
-    assert metrics.fallback_count == 0
-
-
-def test_two_fallback_upstreams_balance_requests() -> None:
-    async def run() -> tuple[list[Cue], dict[str, int], TranslationMetrics]:
-        counts: dict[str, int] = {}
-        fallback_started = 0
-        all_fallback_started = asyncio.Event()
-
-        class FakeResponse:
-            text = ""
-
-            def __init__(self, status_code: int, cue_id: int | None = None) -> None:
-                self.status_code = status_code
-                self.cue_id = cue_id
-
-            def json(self) -> dict:
-                if self.status_code >= 400:
-                    return {"error": {"message": "primary unavailable"}}
-                return {
-                    "choices": [
-                        {
-                            "finish_reason": "stop",
-                            "message": {
-                                "content": json.dumps(
-                                    {
-                                        "translations": [
-                                            {"cue_id": self.cue_id, "text": "译文"}
-                                        ]
-                                    }
-                                )
-                            },
-                        }
-                    ]
-                }
-
-        class FakeClient:
-            async def post(self, endpoint, *, headers, json) -> FakeResponse:
-                nonlocal fallback_started
-                prompt = json["input"]
-                cue_id = json_module.loads(
-                    re.search(r"target_cue_ids=(\[[^\n]+\])", prompt)[1]
-                )[0]
-                if endpoint.startswith("http://primary/"):
-                    return FakeResponse(503)
-                name = endpoint.split("//", 1)[1].split("/", 1)[0]
-                counts[name] = counts.get(name, 0) + 1
-                fallback_started += 1
-                if fallback_started == 4:
-                    all_fallback_started.set()
-                await asyncio.wait_for(all_fallback_started.wait(), timeout=1)
-                return FakeResponse(200, cue_id)
-
-        json_module = json
-        config = TranslationConfig(
-            base_url="http://primary/v1",
-            model="grok-4.5",
-            api_key="primary-token",
-            thinking_mode=None,
-            fallback_model="deepseek-v4-flash",
-            fallback_thinking_mode="disabled",
-            fallback_upstreams=[
-                {
-                    "name": "deepseek-1",
-                    "base_url": "http://deepseek-1/v1",
-                    "api_key": "fallback-token-1",
-                    "concurrency": 2,
-                },
-                {
-                    "name": "deepseek-2",
-                    "base_url": "http://deepseek-2/v1",
-                    "api_key": "fallback-token-2",
-                    "concurrency": 2,
-                },
-            ],
-            batch_size=1,
-            concurrency=4,
-            max_retries=0,
-        )
-        cues = [
-            Cue(cue_id=index, start=index - 1, end=index, source="日文")
-            for index in range(1, 5)
-        ]
-        metrics = TranslationMetrics(4, 4)
-        translated = await translate_cues(
-            cues, config, http_client=FakeClient(), metrics=metrics
-        )
-        return translated, counts, metrics
-
-    translated, counts, metrics = asyncio.run(run())
-
-    assert [cue.target for cue in translated] == ["译文"] * 4
-    assert counts == {"deepseek-1": 2, "deepseek-2": 2}
-    assert metrics.fallback_count == 4
-    assert metrics.model_usage()["upstream_cue_counts"] == {
-        "deepseek-1": 2,
-        "deepseek-2": 2,
-    }
 
 
 def test_seven_grok_upstreams_balance_twelve_requests_across_three_jobs() -> None:
@@ -1170,7 +832,6 @@ def test_translation_does_not_split_authentication_failure(monkeypatch) -> None:
         base_url="http://gateway/v1",
         batch_size=4,
         max_retries=0,
-        fallback_model="deepseek-v4-flash-0731",
     )
 
     with raises_rendered(TranslationError, "错误码 401"):

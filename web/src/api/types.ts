@@ -61,7 +61,6 @@ export interface TranslationProgress extends TranslationStats {
   max_concurrency: number
   average_request_seconds?: number
   request_count: number
-  fallback_count?: number
   retry_count: number
   split_count: number
   prompt_tokens?: number
@@ -176,7 +175,6 @@ export interface Worker {
 // ---- 翻译节点 ----
 export interface Upstream {
   name: string
-  role?: 'primary' | 'fallback'
   configured: boolean
   enabled: boolean
   concurrency: number
@@ -192,14 +190,12 @@ export interface Upstream {
   last_probe_error?: string | null
 }
 
-export type NodePool = 'translation' | 'fallback'
 export type NodeProtocol = 'openai_responses' | 'openai_chat' | 'vertex_ai'
 export type NodeAuth = 'api_key' | 'service_account'
 
 export interface LlmNode {
   id: string
   name: string
-  pool: NodePool
   protocol: NodeProtocol
   base_url: string | null
   resolved_base_url?: string
@@ -218,7 +214,6 @@ export interface LlmNode {
 
 export interface NodePayload {
   name: string
-  pool: NodePool
   protocol: NodeProtocol
   auth: NodeAuth
   base_url: string | null
@@ -726,11 +721,9 @@ export interface TranslationStatus {
   inflight_requests: number
   request_concurrency: number
   request_count?: number
-  fallback_count?: number
   retry_count?: number
   primary_available?: boolean
   upstreams?: Upstream[]
-  fallback_upstreams?: Upstream[]
 }
 
 /** “添加显卡电脑”的候选接入地址（Docker 里不提供网卡地址）。 */

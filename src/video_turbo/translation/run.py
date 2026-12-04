@@ -94,7 +94,6 @@ class _TranslationRun:
         checkpoint_path: Path | None,
         request_semaphore: asyncio.Semaphore | None,
         upstream_pool: TranslationUpstreamPool | None,
-        fallback_upstream_pool: TranslationUpstreamPool | None,
         metrics: TranslationMetrics | None,
         pair: LanguagePair,
     ) -> None:
@@ -113,14 +112,9 @@ class _TranslationRun:
             self._resume(checkpoint_path)
 
         self.semaphore = request_semaphore or asyncio.Semaphore(config.concurrency)
-        self.fallback_config = config.fallback_request_config()
-        self.fallback_pool_config = config.fallback_pool_config()
         if config.upstreams and upstream_pool is None:
             upstream_pool = TranslationUpstreamPool(config)
-        if self.fallback_pool_config is not None and fallback_upstream_pool is None:
-            fallback_upstream_pool = TranslationUpstreamPool(self.fallback_pool_config)
         self.upstream_pool = upstream_pool
-        self.fallback_upstream_pool = fallback_upstream_pool
         self.structured_states, self.cue_id_enum_states = self._initial_output_states()
         self.progress = metrics or TranslationMetrics(len(cues), config.concurrency)
         self.checkpoint_batches = 0
@@ -143,21 +137,13 @@ class _TranslationRun:
     def _initial_output_states(self) -> tuple[dict[str, bool], dict[str, bool]]:
         """各模型是否使用 JSON Schema 和 cue_id enum；接口不接受时在运行中关闭。"""
         primary = self.config.structured_output
-        structured = {
-            "primary": primary,
-            "fallback": self.fallback_config.structured_output if self.fallback_config else False,
-        }
-        cue_id_enum = {profile: True for profile in structured}
+        structured = {"primary": primary}
+        cue_id_enum = {"primary": True}
         # 节点可单独覆盖结构化输出；未覆盖时 request_config 已继承节点池的值。
-        for pool, default in (
-            (self.upstream_pool, primary),
-            (self.fallback_upstream_pool, self.config.fallback_structured_output),
-        ):
-            if pool is None:
-                continue
-            for item in pool.snapshot():
+        if self.upstream_pool is not None:
+            for item in self.upstream_pool.snapshot():
                 key = f"upstream:{item['name']}"
-                structured[key] = item.get("structured_output", default)
+                structured[key] = item.get("structured_output", primary)
                 cue_id_enum[key] = True
         return structured, cue_id_enum
 
@@ -185,13 +171,12 @@ class _TranslationRun:
             self.last_checkpoint_at = now
             progress.checkpoint_write_count += 1
         logger.info(
-            "翻译进度：%d/%d（%.1f%%），请求 %d，重试 %d，用备用模型 %d，拆小重发 %d。",
+            "翻译进度：%d/%d（%.1f%%），请求 %d，重试 %d，拆小重发 %d。",
             progress.completed_cues,
             progress.total_cues,
             progress.completed_cues / progress.total_cues * 100 if progress.total_cues else 100,
             progress.request_count,
             progress.retry_count,
-            progress.fallback_count,
             progress.split_count,
         )
 
@@ -429,7 +414,7 @@ class _TranslationRun:
         )
         await asyncio.sleep(delay)
 
-    # ---- 主力模型与备用模型 ----
+    # ---- 翻译模型 ----
 
     async def request_batch(
         self, client: Any, batch: Sequence[Cue], context: Sequence[Cue]
@@ -441,10 +426,7 @@ class _TranslationRun:
             primary_error = TranslationTransportBatchError(msg("translation.run.noPrimary"))
         if self.upstream_pool is not None and not self.upstream_pool.has_available_upstream():
             raise TranslationFatalError(PRIMARY_UNAVAILABLE) from primary_error
-        if self.fallback_config is None and self.fallback_upstream_pool is None:
-            raise primary_error
-        self._log_fallback(batch, primary_error)
-        return await self._try_fallback(client, batch, context)
+        raise primary_error
 
     async def _try_pool(
         self,
@@ -453,10 +435,7 @@ class _TranslationRun:
         context: Sequence[Cue],
         pool: TranslationUpstreamPool,
         *,
-        profile: str,
         attempt_limit: int,
-        label: str,
-        reraise_fatal: bool,
     ) -> tuple[BatchResult | None, TranslationError | None, set[str]]:
         """依次换模型池中的模型，直到成功或没有新模型可试。"""
         attempted: set[str] = set()
@@ -469,20 +448,19 @@ class _TranslationRun:
                     batch,
                     context,
                     None,
-                    profile=profile,
+                    profile="primary",
                     max_retries=0,
                     pool=pool,
                     attempted_upstreams=attempted,
                 )
                 return result, None, attempted
+            except TranslationFatalError:
+                raise
             except TranslationError as exc:
-                if reraise_fatal and isinstance(exc, TranslationFatalError):
-                    raise
                 error = exc
                 self.progress.last_error = str(exc)
                 logger.warning(
-                    "%s %s 处理第 %d-%d 条失败：%s",
-                    label,
+                    "翻译模型 %s 处理第 %d-%d 条失败：%s",
                     sorted(attempted),
                     batch[0].cue_id,
                     batch[-1].cue_id,
@@ -515,61 +493,11 @@ class _TranslationRun:
             batch,
             context,
             self.upstream_pool,
-            profile="primary",
             attempt_limit=self.config.max_upstream_attempts,
-            label="翻译模型",
-            reraise_fatal=True,
         )
         if result is None and not attempted:
             raise TranslationFatalError(PRIMARY_UNAVAILABLE)
         return result, error
-
-    def _log_fallback(self, batch: Sequence[Cue], primary_error: TranslationError) -> None:
-        self.progress.fallback_count += 1
-        self.progress.last_error = str(primary_error)
-        if self.fallback_pool_config is not None:
-            fallback_model = self.fallback_pool_config.model
-        elif self.fallback_config is not None:
-            fallback_model = self.fallback_config.model
-        else:
-            fallback_model = "备用模型"
-        logger.warning(
-            "主力模型处理第 %d-%d 条失败，这批改用备用模型 %s：%s",
-            batch[0].cue_id,
-            batch[-1].cue_id,
-            fallback_model,
-            primary_error,
-        )
-
-    async def _try_fallback(
-        self, client: Any, batch: Sequence[Cue], context: Sequence[Cue]
-    ) -> BatchResult:
-        if self.fallback_upstream_pool is not None:
-            result, error, _ = await self._try_pool(
-                client,
-                batch,
-                context,
-                self.fallback_upstream_pool,
-                profile="fallback",
-                attempt_limit=self.config.max_fallback_upstream_attempts,
-                label="备用模型",
-                reraise_fatal=False,
-            )
-            if result is not None:
-                return result
-            error = error or TranslationTransportBatchError(msg("translation.run.noFallback"))
-            raise TranslationTransportBatchError(msg("translation.run.bothFailed", error=error)) from error
-        assert self.fallback_config is not None
-        try:
-            return await self.request_model(
-                client, batch, context, self.fallback_config, profile="fallback", max_retries=0
-            )
-        except TranslationFatalError:
-            raise
-        except TranslationTransportBatchError as error:
-            raise TranslationTransportBatchError(msg("translation.run.bothFailed", error=error)) from error
-        except TranslationError as error:
-            raise TranslationBatchError(msg("translation.run.bothFailed", error=error)) from error
 
     # ---- 分批与拆分 ----
 
@@ -673,7 +601,6 @@ async def translate_cues(
     checkpoint_path: Path | None = None,
     request_semaphore: asyncio.Semaphore | None = None,
     upstream_pool: TranslationUpstreamPool | None = None,
-    fallback_upstream_pool: TranslationUpstreamPool | None = None,
     http_client: Any | None = None,
     metrics: TranslationMetrics | None = None,
     pair: LanguagePair = DEFAULT_PAIR,
@@ -688,7 +615,6 @@ async def translate_cues(
         checkpoint_path=checkpoint_path,
         request_semaphore=request_semaphore,
         upstream_pool=upstream_pool,
-        fallback_upstream_pool=fallback_upstream_pool,
         metrics=metrics,
         pair=pair,
     )

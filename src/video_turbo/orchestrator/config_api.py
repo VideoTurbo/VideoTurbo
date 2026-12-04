@@ -22,10 +22,8 @@ from ..config_store import (
 from ..deployment import deployment
 from ..i18n import msg
 from ..llm_config import (
-    POOL_LABELS,
     PROTOCOL_LABELS,
     LlmNode,
-    LlmPool,
     LlmProtocol,
     LlmSettings,
     ReasoningEffort,
@@ -92,7 +90,6 @@ async def get_config(request: Request) -> dict:
         "settings": settings,
         "llm": llm.public(),
         "protocols": PROTOCOL_LABELS,
-        "pools": POOL_LABELS,
         # 与部署绑定的项（Docker 在 docker-compose.yml、桌面版在托盘菜单中修改），控制台只读展示。
         "deployment": {
             "kind": deployment(),
@@ -125,7 +122,6 @@ async def update_config_section(request: Request, section: str) -> dict:
 
 class NodeInput(BaseModel):
     name: str = Field(min_length=1, max_length=60)
-    pool: LlmPool = "translation"
     protocol: LlmProtocol = "openai_responses"
     base_url: str | None = None
     project: str | None = None

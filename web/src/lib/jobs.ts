@@ -34,7 +34,7 @@ const providerNames: [string, string, string][] = [
   ['other', t('jobs.model.other'), t('jobs.model.otherShort')], ['unknown', t('jobs.source.unknown'), t('jobs.source.unknownShort')],
 ]
 const upstreamName = (key: string) =>
-  key === 'fallback' ? t('jobs.model.deepseekFallback') : key === 'primary' ? t('jobs.model.primary') : key === 'unknown' ? t('jobs.source.unknown') : key
+  key === 'primary' ? t('jobs.model.primary') : key === 'unknown' ? t('jobs.source.unknown') : key
 const positive = (counts: Record<string, number> = {}) => Object.keys(counts).filter((key) => Number(counts[key]) > 0)
 
 export function modelMix(stats: TranslationStats | null | undefined): string {

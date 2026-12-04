@@ -39,7 +39,7 @@ def test_diagnostics_archive_contains_info_and_logs_without_secrets(
     database = prepare_server(tmp_path, monkeypatch, worker_token="worker-secret-token")
     # Key 的末四位会出现在掩码里，下面要确认它没泄露；用字母而不是数字，免得和日志里的端口号、时间巧合撞上。
     node = LlmNode(
-        name="节点-1", pool="translation", base_url="http://node/v1", api_key="sk-abcdefKQXZ", model="m"
+        name="节点-1", base_url="http://node/v1", api_key="sk-abcdefKQXZ", model="m"
     )
     database.set_runtime_json(LLM_KEY, LlmSettings(nodes=[node]).model_dump(mode="json"))
 

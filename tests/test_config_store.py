@@ -23,6 +23,8 @@ def test_node_overrides_reach_pool_request_config(tmp_path: Path, monkeypatch) -
         assert node["base_url"] == "https://gw/v1"
         assert node["key_masked"] == "…1111" and node["key_configured"] is True
         assert "api_key" not in node
+        # 旧版控制台提交的 pool 字段被忽略，节点不再区分池。
+        assert "pool" not in node
         assert "secret-aaaa1111" not in created.text
 
         # 热更新：无需重启即出现在节点池中。
@@ -51,9 +53,8 @@ def test_node_overrides_reach_pool_request_config(tmp_path: Path, monkeypatch) -
         assert app.state.config.translation.concurrency == 9
         assert app.state.orchestrator.translation_request_semaphore._value == 9
 
-        # 节点名称不能重复；没有审校池；OpenAI 兼容协议必须有接口地址。
+        # 节点名称不能重复；OpenAI 兼容协议必须有接口地址。
         assert client.post("/api/llm/nodes", json={"name": "主力", "base_url": "https://gw/v1", "model": "m"}).status_code == 422
-        assert client.post("/api/llm/nodes", json={"name": "审校", "pool": "review", "base_url": "https://gw/v1", "model": "gpt"}).status_code == 422
         assert client.post("/api/llm/nodes", json={"name": "无地址", "model": "gpt"}).status_code == 422
 
         # Key 留空（null）保留原值；空字符串清空。
@@ -178,8 +179,8 @@ def test_llm_settings_reject_duplicate_node_names() -> None:
     with raises_rendered(ValueError, "重复"):
         LlmSettings(
             nodes=[
-                LlmNode(name="n", pool="translation", base_url="https://x", model="m"),
-                LlmNode(name="n", pool="fallback", base_url="https://x", model="m"),
+                LlmNode(name="n", base_url="https://x", model="m"),
+                LlmNode(name="n", base_url="https://y", model="m"),
             ],
         )
     with raises_rendered(ValueError, "接口地址"):

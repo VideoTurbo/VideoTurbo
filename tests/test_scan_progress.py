@@ -266,7 +266,7 @@ def test_pipeline_prioritizes_asr_completed_before_new_audio_extraction(
     assert requested_states == [JobState.ASR_COMPLETED]
 
 
-def test_translation_job_waits_when_only_fallback_nodes_are_available(tmp_path: Path) -> None:
+def test_translation_job_waits_when_all_upstreams_are_unavailable(tmp_path: Path) -> None:
     state_updates: list[tuple[str, JobState, str | None]] = []
 
     class FakeDatabase:
@@ -296,8 +296,6 @@ def test_translation_job_waits_when_only_fallback_nodes_are_available(tmp_path: 
                     "api_key": "primary-token",
                 }
             ],
-            "fallback_model": "deepseek-v4-flash",
-            "fallback_api_key": "fallback-token",
         }
     )
     orchestrator = Orchestrator(config, FakeDatabase(), tmp_path / "cache")
@@ -313,7 +311,7 @@ def test_translation_job_waits_when_only_fallback_nodes_are_available(tmp_path: 
         (
             "job-1",
             JobState.WAITING_TRANSLATION,
-            "主力模型当前全部不可用；备用模型不会顶替主力模型，已暂停翻译。",
+            "翻译模型当前全部不可用，已暂停翻译。",
         )
     ]
 

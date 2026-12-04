@@ -150,30 +150,16 @@ class Orchestrator:
             if config.translation.upstreams
             else None
         )
-        fallback_pool_config = config.translation.fallback_pool_config()
-        self.translation_fallback_upstream_pool = (
-            TranslationUpstreamPool(
-                fallback_pool_config,
-                saved_states=database.translation_upstream_states(),
-                state_changed=database.set_translation_upstream_states,
-            )
-            if fallback_pool_config is not None
-            else None
-        )
 
     def apply_config(self, config: AppConfig) -> None:
         """控制台保存配置后热更新：新任务和新批次使用新节点池，进行中的批次继续用旧对象完成。"""
         previous = self.config
-        old_pools = [
-            self.translation_upstream_pool,
-            self.translation_fallback_upstream_pool,
-        ]
+        old_pool = self.translation_upstream_pool
         self.config = config
         self.sources.config = config
         # 旧节点池停止写入状态，避免进行中的请求覆盖新节点池读取的记录。
-        for pool in old_pools:
-            if pool is not None:
-                pool.detach_state_persistence()
+        if old_pool is not None:
+            old_pool.detach_state_persistence()
         self._build_pools(config)
         if config.translation.concurrency != previous.translation.concurrency:
             self.translation_request_semaphore = asyncio.Semaphore(config.translation.concurrency)
@@ -561,82 +547,61 @@ class Orchestrator:
             "request_concurrency": self.config.translation.concurrency,
             "request_count": sum(item.request_count for item in translation_metrics),
             "retry_count": sum(item.retry_count for item in translation_metrics),
-            "fallback_count": sum(item.fallback_count for item in translation_metrics),
             "primary_available": self.translation_upstream_pool is None
             or self.translation_upstream_pool.has_available_upstream(),
             "upstreams": (
-                [
-                    {**item, "role": "primary"}
-                    for item in self.translation_upstream_pool.snapshot()
-                ]
+                self.translation_upstream_pool.snapshot()
                 if self.translation_upstream_pool is not None
-                else []
-            ),
-            "fallback_upstreams": (
-                [
-                    {**item, "role": "fallback"}
-                    for item in self.translation_fallback_upstream_pool.snapshot()
-                ]
-                if self.translation_fallback_upstream_pool is not None
                 else []
             ),
         }
 
     async def enable_translation_upstream(self, name: str) -> bool:
-        for pool in (
-            self.translation_upstream_pool,
-            self.translation_fallback_upstream_pool,
-        ):
-            if pool is not None and await pool.enable(name):
-                return True
-        return False
+        pool = self.translation_upstream_pool
+        return pool is not None and await pool.enable(name)
 
     async def probe_translation_upstream(self, name: str) -> dict[str, Any] | None:
-        for pool in (
-            self.translation_upstream_pool,
-            self.translation_fallback_upstream_pool,
-        ):
-            if pool is None:
-                continue
-            runtime = await pool.acquire_for_probe(name)
-            if runtime is None:
-                continue
-            if self.translation_http_client is None:
-                self.translation_http_client = httpx.AsyncClient(
-                    timeout=self.config.translation.request_timeout_seconds
-                )
-            started_at = asyncio.get_running_loop().time()
-            try:
-                result = await probe_translation_responses(
-                    self.translation_http_client, runtime.request_config
-                )
-            except TranslationError as exc:
-                duration = round(asyncio.get_running_loop().time() - started_at, 3)
-                error = str(exc)
-                await pool.release(runtime, failed=True, error=error)
-                await pool.record_probe(
-                    runtime,
-                    compatible=False,
-                    error=error,
-                    model=str(runtime.request_config.model),
-                    duration_seconds=duration,
-                )
-                return {
-                    "compatible": False,
-                    "name": name,
-                    "error": error,
-                    "duration_seconds": duration,
-                }
-            await pool.release(runtime)
+        pool = self.translation_upstream_pool
+        if pool is None:
+            return None
+        runtime = await pool.acquire_for_probe(name)
+        if runtime is None:
+            return None
+        if self.translation_http_client is None:
+            self.translation_http_client = httpx.AsyncClient(
+                timeout=self.config.translation.request_timeout_seconds
+            )
+        started_at = asyncio.get_running_loop().time()
+        try:
+            result = await probe_translation_responses(
+                self.translation_http_client, runtime.request_config
+            )
+        except TranslationError as exc:
+            duration = round(asyncio.get_running_loop().time() - started_at, 3)
+            error = str(exc)
+            await pool.release(runtime, failed=True, error=error)
             await pool.record_probe(
                 runtime,
-                compatible=True,
-                model=str(result.get("model") or runtime.request_config.model),
-                structured_output=result.get("structured_output"),
-                duration_seconds=result.get("duration_seconds"),
+                compatible=False,
+                error=error,
+                model=str(runtime.request_config.model),
+                duration_seconds=duration,
             )
-            return {"name": name, **result}
-        return None
+            return {
+                "compatible": False,
+                "name": name,
+                "error": error,
+                "duration_seconds": duration,
+            }
+        await pool.release(runtime)
+        await pool.record_probe(
+            runtime,
+            compatible=True,
+            model=str(result.get("model") or runtime.request_config.model),
+            structured_output=result.get("structured_output"),
+            duration_seconds=result.get("duration_seconds"),
+        )
+        return {"name": name, **result}
 
     def _reap_translation_tasks(self) -> None:
         for job_id, task in list(self.translation_tasks.items()):
@@ -1162,7 +1127,6 @@ class Orchestrator:
                 checkpoint_path=checkpoint_path,
                 request_semaphore=self.translation_request_semaphore,
                 upstream_pool=self.translation_upstream_pool,
-                fallback_upstream_pool=self.translation_fallback_upstream_pool,
                 http_client=self.translation_http_client,
                 metrics=metrics,
                 pair=pair,

@@ -269,14 +269,10 @@ def test_vertex_provider_defaults_base_url_and_keeps_explicit_one() -> None:
     assert TranslationConfig().base_url == "https://api.deepseek.com"
 
 
-def test_upstreams_and_fallback_can_mix_providers() -> None:
+def test_upstreams_can_mix_providers() -> None:
     config = TranslationConfig(
         api_key="grok-key",
         model="grok-4",
-        fallback_provider="vertex_ai",
-        fallback_base_url=VERTEX_AI_DEFAULT_BASE_URL,
-        fallback_model="gemini-3-flash",
-        fallback_api_key="vertex-key",
         upstreams=[
             TranslationUpstreamConfig(name="grok-1", base_url="http://grok/v1"),
             TranslationUpstreamConfig(
@@ -289,14 +285,15 @@ def test_upstreams_and_fallback_can_mix_providers() -> None:
         ],
     )
 
-    snapshot = {item["name"]: item for item in TranslationUpstreamPool(config).snapshot()}
-    fallback = config.fallback_request_config()
+    pool = TranslationUpstreamPool(config)
+    snapshot = {item["name"]: item for item in pool.snapshot()}
 
     assert snapshot["grok-1"]["provider"] == "openai_compatible"
     assert snapshot["vertex-1"]["provider"] == "vertex_ai"
-    assert fallback is not None
-    assert fallback.provider == "vertex_ai"
-    assert api_format(fallback).key_headers(fallback) == {"x-goog-api-key": "vertex-key"}
+    vertex = config.model_copy(update={
+        "provider": "vertex_ai", "base_url": VERTEX_AI_DEFAULT_BASE_URL, "api_key": "vertex-key",
+    })
+    assert api_format(vertex).key_headers(vertex) == {"x-goog-api-key": "vertex-key"}
 
 
 def test_vertex_project_and_location_build_regional_or_global_base_url() -> None:
@@ -354,36 +351,6 @@ def test_vertex_upstreams_inherit_or_override_project_and_location() -> None:
         "/locations/us-central1"
     )
     assert snapshot["explicit-url"]["base_url"] == "https://custom.example.com/v1"
-
-
-def test_vertex_fallback_uses_own_project_while_primary_stays_openai() -> None:
-    config = TranslationConfig(
-        api_key="deepseek-key",
-        fallback_provider="vertex_ai",
-        fallback_project="fallback-proj",
-        fallback_model="gemini-3-flash",
-        fallback_api_key="vertex-key",
-        fallback_upstreams=[TranslationUpstreamConfig(name="vertex-fallback")],
-    )
-
-    pool_config = config.fallback_pool_config()
-    assert pool_config is not None
-    snapshot = TranslationUpstreamPool(pool_config).snapshot()
-
-    assert config.base_url == "https://api.deepseek.com"
-    assert config.ready_fallback_upstream_count == 1
-    assert snapshot[0]["provider"] == "vertex_ai"
-    assert snapshot[0]["base_url"] == (
-        "https://aiplatform.googleapis.com/v1/projects/fallback-proj/locations/global"
-    )
-
-    single = TranslationConfig(
-        api_key="deepseek-key",
-        fallback_provider="vertex_ai",
-        fallback_model="gemini-3-flash",
-    ).fallback_request_config()
-    assert single is not None
-    assert single.base_url == VERTEX_AI_DEFAULT_BASE_URL
 
 
 def test_openai_upstream_without_base_url_is_rejected() -> None:
